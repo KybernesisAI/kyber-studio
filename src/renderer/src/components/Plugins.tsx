@@ -950,6 +950,7 @@ function McpTab({ agent, query }: { agent: string; query: string }): ReactNode {
           key={editingLocal ? `${editingLocal.server.id}#${editingLocal.nth}` : "new"}
           initial={editingLocal?.server}
           takenIds={servers.map((s) => s.id)}
+          otherNames={otherServers(servers, editingLocal).map((s) => s.name)}
           onAdd={async (server) => {
             if (editingLocal) {
               await save(applyEdit(servers, editingLocal, server));
@@ -1031,6 +1032,36 @@ function applyEdit(
       ...(edited.env ? { env: edited.env } : {}),
     };
   });
+}
+
+/**
+ * Every server but the one the edit form was opened on (KYB-701), so a server
+ * is never a clash with itself. Found as `applyEdit` finds it, the `nth` of
+ * those with its id in the list as it is NOW: an object held from when the
+ * form opened is replaced by any save or refresh while it is open, and an id
+ * alone does not say which of two entries sharing one is meant. Adding
+ * (`target` null) leaves every server in.
+ */
+function otherServers(
+  servers: readonly LocalMcpServer[],
+  target: { server: LocalMcpServer; nth: number } | null,
+): LocalMcpServer[] {
+  if (!target) return [...servers];
+  let seen = -1;
+  return servers.filter((x) => {
+    if (x.id !== target.server.id) return true;
+    seen += 1;
+    return seen !== target.nth;
+  });
+}
+
+/**
+ * Two names a person would read as one (KYB-701): the same once `trim` has
+ * taken the spaces off both ends, in any case. The names, not the ids they
+ * give: "Foo!" and "Foo?" both give `foo-`, and read differently.
+ */
+function sameName(a: string, b: string): boolean {
+  return a.trim().toLowerCase() === b.trim().toLowerCase();
 }
 
 /** The id a name gives, as it always has: lower case, other runs to `-`. */
@@ -1210,11 +1241,14 @@ function emptiedFieldNote(removable: boolean, outcome: "stored" | "typed"): stri
 function AddLocalServer({
   initial,
   takenIds,
+  otherNames,
   onAdd,
   onCancel,
 }: {
   initial?: LocalMcpServer;
   takenIds: readonly string[];
+  /** The names of every stored server but the one being edited (KYB-701). */
+  otherNames: readonly string[];
   onAdd(server: LocalMcpServer): Promise<void>;
   onCancel(): void;
 }): ReactNode {
@@ -1336,6 +1370,18 @@ function AddLocalServer({
     );
   }, [warn]);
 
+  /**
+   * The stored name the name typed clashes with, if any (KYB-701), worked out
+   * on every render so the note under the field is live as the person types.
+   * In the edit form only a changed name is checked, and unchanged means the
+   * same once trimmed, case and all: a duplicate stored before this check
+   * must still save, or nobody holding one could edit their way out of it.
+   * Changing only the case of a server's own name is a change, and is checked
+   * against the others alone, never against itself.
+   */
+  const nameChanged = !initial || name.trim() !== initial.name.trim();
+  const clash = nameChanged && name.trim() ? otherNames.find((other) => sameName(other, name)) : undefined;
+
   const change = (key: string, next: Partial<StoredEnv>): void =>
     setStored((all) => all.map((e) => (e.key === key ? { ...e, ...next } : e)));
 
@@ -1363,6 +1409,9 @@ function AddLocalServer({
   const submit = async (): Promise<void> => {
     const trimmed = command.trim();
     if (!trimmed || !name.trim()) return;
+    // Refused while the note under Name says why, and Add stays enabled
+    // (KYB-701).
+    if (clash !== undefined) return;
     // An unchanged command line keeps its stored parts exactly, so an argument
     // with a space in it (possible by hand-editing the file) is not split.
     // Otherwise split on whitespace: `npx -y @plaud-ai/mcp@latest` is what a
@@ -1412,6 +1461,11 @@ function AddLocalServer({
           placeholder="Plaud"
           onChange={(e) => setName(e.target.value)}
         />
+        {clash !== undefined ? (
+          <div className="muted" data-name-note="" style={{ marginTop: 4 }}>
+            {`You already have a server called ${clash}.`}
+          </div>
+        ) : null}
       </div>
       <div className="field" style={{ marginBottom: 8 }}>
         <div className="field__label">Command</div>
