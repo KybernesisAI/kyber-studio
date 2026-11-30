@@ -397,6 +397,12 @@ export interface ServerListRead {
    * for the one read and never written: the save handler counts them as new,
    * so a grant already stored under one is cleared by the save that first
    * writes it, as for any id that arrives new (KYB-591).
+   *
+   * That clearing happens at that first save and not before. `serverPermission`
+   * reads `mcp:<id>` directly, so until then a grant already stored under a
+   * renumbered id applies to the renumbered server. A known gap,
+   * recorded in KYB-692 (KYB-692-security-review.md) and pinned by the AC9
+   * test in `test/mcp-duplicate-ids.test.mjs`.
    */
   renumbered: ReadonlySet<string>;
 }

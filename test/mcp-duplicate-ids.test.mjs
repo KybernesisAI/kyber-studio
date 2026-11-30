@@ -21,6 +21,9 @@ import { pinPlatform } from "./helpers/mcp-main.mjs";
  *  - AC5: a list with no duplicates reads, saves and keeps its grants exactly
  *    as `main` at 4243d5a does (a guard: it passes there too).
  *  - AC8: the reveal call for the renumbered entry opens its own value.
+ *  - AC9: a known gap, not intended behaviour: before any save, a stale grant
+ *    stored under the renumbered id still applies to the renumbered entry
+ *    (KYB-692-security-review.md).
  *
  * The panel half, and AC8's save with the credential store shut, are in
  * `mcp-duplicate-ids-dom.test.mjs`. The harness is `local-mcp-edit.test.mjs`'s.
@@ -245,6 +248,27 @@ test("AC4: a later save of the unchanged list clears neither foo's grant nor one
 
   assert.equal(serverPermission("foo"), "always", "a later save cleared foo's grant");
   assert.equal(serverPermission("foo-2"), "always", "a later save cleared a grant given to foo-2");
+});
+
+// This pins a known gap, not intended behaviour: the stale grant is cleared
+// only by the first panel save, so until then it applies. Recorded in KYB-692.
+test("AC9 (known gap, KYB-692-security-review.md): before any save, a stale grant under foo-2 still applies to the renumbered entry", () => {
+  fresh();
+  givenStored(pair());
+  setServerPermission("foo-2", "always"); // left by some other server, long gone
+
+  assert.deepEqual(
+    listServers().map((s) => s.id),
+    ["foo", "foo-2"],
+    "precondition: the read did not renumber the second foo to foo-2",
+  );
+  assert.equal(
+    serverPermission("foo-2"),
+    "always",
+    "known gap recorded in KYB-692 (KYB-692-security-review.md): the stale grant applies until the first " +
+      "panel save clears it; if this now fails because the consent path asks for a renumbered id, that is " +
+      "the rejected option 2, see KYB-692 before changing this test",
+  );
 });
 
 // ---- AC5 ---------------------------------------------------------------------

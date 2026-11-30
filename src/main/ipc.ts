@@ -135,9 +135,11 @@ export function saveMcpServersResult(
   //
   // An id the read made up for a duplicate is left out, so it counts as new
   // and any grant already under it is forgotten by the save that first writes
-  // it (KYB-692): that grant was given to some other server. After that save
-  // the file holds the id, nothing is renumbered, and it is an id like any
-  // other.
+  // it (KYB-692): that grant may have been given to some other server. After
+  // that save the file holds the id, nothing is renumbered, and it is an id
+  // like any other. Until that save the grant still applies, because nothing
+  // on the consent path knows which ids were renumbered: a known gap, KYB-692
+  // (KYB-692-security-review.md).
   let before: Set<string> | null;
   try {
     const read = readServerList();
