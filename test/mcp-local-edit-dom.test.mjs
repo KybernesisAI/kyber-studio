@@ -371,11 +371,13 @@ test("AC7: a row that showed Ready offers Connect after an edit", async () => {
 
 // ---- AC8 ---------------------------------------------------------------------
 
-test("AC8: adding Foo, Foo and foo gives foo, foo-2 and foo-3", async () => {
+// Names that differ and give one id, `foo-`: adding the same name twice is
+// refused since KYB-701, so the id rule is reached through distinct names.
+test("AC8: adding Foo!, Foo? and Foo. gives foo-, foo--2 and foo--3", async () => {
   const b = bridge();
   const panel = await mount(b.api);
   try {
-    for (const name of ["Foo", "Foo", "foo"]) {
+    for (const name of ["Foo!", "Foo?", "Foo."]) {
       await click(buttonIn(panel.host, "Add one on this computer"));
       await type(field(panel.host, "Name"), name);
       await type(field(panel.host, "Command"), "npx -y foo-mcp");
@@ -383,7 +385,7 @@ test("AC8: adding Foo, Foo and foo gives foo, foo-2 and foo-3", async () => {
     }
     assert.deepEqual(
       b.lastSaved().map((s) => s.id),
-      ["foo", "foo-2", "foo-3"],
+      ["foo-", "foo--2", "foo--3"],
     );
   } finally {
     await panel.unmount();
