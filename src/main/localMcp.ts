@@ -373,7 +373,75 @@ function currentStoreWording(): CredentialStoreWording {
   return credentialStoreWording(process.platform, selectedStorageBackend(safeStorage));
 }
 
+/**
+ * The servers, each under an id of its own (KYB-692).
+ *
+ * Before KYB-591, adding "Foo" twice stored two entries with the id `foo`, and
+ * every lookup by id then found whichever entry it happened to reach first or
+ * last. So the second and later entries sharing an id are read under the next
+ * free suffix, `foo-2`, `foo-3`, in stored order, and the first keeps its id.
+ * See {@link renumberDuplicates} for what "free" means.
+ *
+ * Nothing is written here. The next save writes the ids as read, after which
+ * the file holds no duplicate and nothing is renumbered.
+ */
 export function listServers(): LocalMcpServer[] {
+  return readServerList().servers;
+}
+
+/** A read of the stored list: the servers as {@link listServers} answers, and which ids it made up. */
+export interface ServerListRead {
+  servers: LocalMcpServer[];
+  /**
+   * The ids this read gave to entries stored under another one. Held in memory
+   * for the one read and never written: the save handler counts them as new,
+   * so a grant already stored under one is cleared by the save that first
+   * writes it, as for any id that arrives new (KYB-591).
+   *
+   * That clearing happens at that first save and not before. `serverPermission`
+   * reads `mcp:<id>` directly, so until then a grant already stored under a
+   * renumbered id applies to the renumbered server. A known gap,
+   * recorded in KYB-692 (KYB-692-security-review.md) and pinned by the AC9
+   * test in `test/mcp-duplicate-ids.test.mjs`.
+   */
+  renumbered: ReadonlySet<string>;
+}
+
+/** {@link listServers}, with the ids it renumbered. Throws as it does. */
+export function readServerList(): ServerListRead {
+  return renumberDuplicates(readStoredServers());
+}
+
+/**
+ * Give the second and later entries sharing an id the next free suffix, in
+ * stored order. A suffix is free when no stored entry uses it, including one
+ * stored later in the list, so `foo, foo, foo-2` reads as `foo, foo-3, foo-2`,
+ * and no earlier entry in this read was given it.
+ *
+ * Judged from the stored list alone, never from the grant store: an id that
+ * depended on the grants would move whenever one was given.
+ */
+function renumberDuplicates(stored: readonly LocalMcpServer[]): ServerListRead {
+  const taken = new Set(stored.map((s) => s.id));
+  const kept = new Set<string>();
+  const renumbered = new Set<string>();
+  const servers = stored.map((server) => {
+    if (!kept.has(server.id)) {
+      kept.add(server.id);
+      return server;
+    }
+    let n = 2;
+    while (taken.has(`${server.id}-${n}`)) n += 1;
+    const id = `${server.id}-${n}`;
+    taken.add(id);
+    renumbered.add(id);
+    return { ...server, id };
+  });
+  return { servers, renumbered };
+}
+
+/** The stored list, checked, with every id as stored. */
+function readStoredServers(): LocalMcpServer[] {
   const path = configPath();
   // Absent is a first run, and `[]` is the honest answer to it.
   if (!existsSync(path)) return [];
