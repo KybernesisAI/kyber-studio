@@ -28,6 +28,7 @@ import {
   authenticate,
   heldKeyNames,
   listServers,
+  readServerList,
   revealEnvValue,
   saveServers,
   testServer,
@@ -131,9 +132,16 @@ export function saveMcpServersResult(
   // `null` when the config cannot be read: then which servers went or came is
   // unknown, and no grant is touched, whether the save is refused or goes on
   // to quarantine the file.
+  //
+  // An id the read made up for a duplicate is left out, so it counts as new
+  // and any grant already under it is forgotten by the save that first writes
+  // it (KYB-692): that grant was given to some other server. After that save
+  // the file holds the id, nothing is renumbered, and it is an id like any
+  // other.
   let before: Set<string> | null;
   try {
-    before = new Set(listServers().map((s) => s.id));
+    const read = readServerList();
+    before = new Set(read.servers.map((s) => s.id).filter((id) => !read.renumbered.has(id)));
   } catch {
     before = null;
   }
