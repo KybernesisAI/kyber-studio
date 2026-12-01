@@ -19,7 +19,6 @@
  *
  * Pure functions only, so the rules are tested without a window.
  */
-import { parseCard, type Card } from "@kybernesis/cards";
 import type { Block } from "./types";
 
 export const CLAUDE_KIND = "claude-code";
@@ -34,8 +33,6 @@ export interface ClaudeItem {
   text: string;
   at: string;
   clientId?: string;
-  /** Cards under an answer (its show and artifact tools), in the shared card format. */
-  cards?: Card[];
 }
 
 /** A permission prompt the agent is waiting on. */
@@ -65,15 +62,9 @@ export function isClaudeHealth(data: unknown): boolean {
 export function readClaudeThread(data: unknown): ClaudeThread | null {
   const d = (data ?? {}) as Partial<ClaudeThread>;
   if (typeof d.version !== "number" || !Array.isArray(d.items)) return null;
-  const items = d.items
-    .filter((i): i is ClaudeItem => !!i && typeof i.id === "string" && (i.role === "person" || i.role === "agent") && typeof i.text === "string")
-    .map((i) => {
-      // The agent's cards are its own data: each is read again by the shared reader, and one
-      // that cannot be drawn is dropped.
-      const cards = Array.isArray(i.cards) ? i.cards.slice(0, 6).flatMap((c) => parseCard(c) ?? []) : [];
-      const { cards: _c, ...rest } = i;
-      return cards.length ? { ...rest, cards } : rest;
-    });
+  const items = d.items.filter(
+    (i): i is ClaudeItem => !!i && typeof i.id === "string" && (i.role === "person" || i.role === "agent") && typeof i.text === "string",
+  );
   const approvals = (Array.isArray(d.approvals) ? d.approvals : []).filter(
     (a): a is ClaudeApproval => !!a && typeof a.id === "string" && typeof a.tool === "string",
   );
@@ -124,15 +115,6 @@ export function claudeBlocks(thread: ClaudeThread, shown: Block[] = [], now = Da
     if (item.clientId) recorded.add(item.clientId);
     const at = time(item.at);
     if (item.role === "agent") {
-      // Cards travel as a turn's work, so they are drawn under the reply like an eve agent's.
-      if (item.cards?.length) {
-        out.push({
-          kind: "work",
-          id: `claude-work:${item.id}`,
-          at,
-          steps: [{ callId: item.id, tool: "show", chip: "", label: "", status: "done", cards: item.cards }],
-        });
-      }
       out.push({ kind: "text", id: `claude:${item.id}`, role: "agent", text: item.text, at });
       continue;
     }
