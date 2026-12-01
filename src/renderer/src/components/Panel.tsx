@@ -974,6 +974,36 @@ function Overview(): ReactNode {
   // its own permissions would be the agent grading its own homework.
   const peers = agent.peers ?? [];
 
+  // An agent on Claude Code: one conversation of its own, its tools and routines kept on
+  // its own machine. Nothing here to manage beyond how this app shows it.
+  if (agent.kind === "claude") {
+    return (
+      <>
+        <Head title={agent.name} onClose={() => setPanel("none")} />
+        <div className="panel__body">
+          <div style={{ marginBottom: 12, display: "flex", gap: 8 }}>
+            <button className="btn" style={{ flex: 1 }} onClick={() => setPanel("settings")}>
+              Settings
+            </button>
+          </div>
+          <div className="card" style={{ marginBottom: 4 }}>
+            <div className="stack-row" style={{ marginBottom: 6 }}>
+              <span style={{ flex: 1 }} className="muted">Host</span>
+              <span style={{ fontSize: 12.5 }}>{hostOf(agent.url)}</span>
+            </div>
+            <div className="stack-row">
+              <span style={{ flex: 1 }} className="muted">Runs on</span>
+              <span style={{ fontSize: 12.5, fontFamily: "var(--font-mono)" }}>Claude Code</span>
+            </div>
+          </div>
+          <div className="muted" style={{ fontSize: 12.5, lineHeight: 1.5, padding: "8px 2px" }}>
+            {agent.name} keeps one conversation. What you say here, and anywhere else you talk to {agent.name}, shows in it. Its tools, routines and settings live on its own machine.
+          </div>
+        </div>
+      </>
+    );
+  }
+
   return (
     <>
       <Head title={agent.name} onClose={() => setPanel("none")} />

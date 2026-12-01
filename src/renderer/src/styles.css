@@ -281,6 +281,8 @@ input, textarea { font: inherit; color: inherit; }
 .bubble--user code { background: rgba(255, 255, 255, 0.16); color: inherit; }
 .bubble a { color: var(--accent-deep); }
 .bubble--user a { color: inherit; text-decoration: underline; }
+/* Where the person said it, above a bubble from another channel (Buzz). */
+.bubble-via { align-self: flex-end; font-family: var(--font-mono); font-size: 10.5px; letter-spacing: 0.04em; text-transform: uppercase; color: var(--ink-tertiary); margin-bottom: -6px; }
 
 /* Peer activity — collapsed agent-to-agent traffic. */
 /* A system line, not a message: centred, quiet, and the same weight as a

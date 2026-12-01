@@ -758,6 +758,10 @@ export function Conversation(): ReactNode {
       }
       sendToRoom(room.id, text);
     } else if (agent) {
+      if (agent.kind === "claude" && pending.length > 0) {
+        setAttachError(`Files can't be sent to ${agent.name} from here yet.`);
+        return;
+      }
       send(agent.id, text, false, pending.length > 0 ? pending : undefined);
     }
     setDraft("");
@@ -802,7 +806,8 @@ export function Conversation(): ReactNode {
           </>
         )}
         <div className="topbar__spacer" />
-        {workspaces[activeAgentId] ? (
+        {/* An agent on Claude Code works on its own machine: no folder here to give it. */}
+        {agent?.kind === "claude" ? null : workspaces[activeAgentId] ? (
           <div className="workspace-wrap">
             <button
               className="workspace"
@@ -929,10 +934,19 @@ export function Conversation(): ReactNode {
             // this data folder) has no text to draw: skip it, never crash on it.
             if (typeof b.text !== "string") return null;
             if (b.role === "user") {
-              return (
+              const bubble = (
                 <div key={b.id} className="bubble bubble--user">
                   <RichText text={b.text} mentions={mentionable} />
                 </div>
+              );
+              // Said somewhere else (Buzz) to an agent that keeps one conversation.
+              return b.via ? (
+                <Fragment key={b.id}>
+                  <div className="bubble-via">{b.via}</div>
+                  {bubble}
+                </Fragment>
+              ) : (
+                bubble
               );
             }
             // The agent's reply is the page, not a bubble: full width, with the
