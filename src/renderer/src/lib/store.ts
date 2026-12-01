@@ -2617,7 +2617,10 @@ export const useStore = create<State>((set, get) => ({
     if (!window.studio || !agent?.url) return;
     // An agent without the management routes answers 404; an agent with them
     // and no computer answers { computer: null }. Both are "no card".
-    const res = await window.studio.manage({ url: agent.url, path: "/computer" });
+    const res =
+      agent.kind === "claude"
+        ? await window.studio.claude({ url: agent.url, path: "/computer" })
+        : await window.studio.manage({ url: agent.url, path: "/computer" });
     const computer = res.ok ? ((res.data as { computer?: ComputerInfo | null }).computer ?? null) : null;
     set((s) => ({ computers: { ...s.computers, [agentId]: computer } }));
   },

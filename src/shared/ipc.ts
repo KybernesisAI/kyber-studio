@@ -286,6 +286,8 @@ export interface VoiceContext {
   sessionId?: string;
   /** The spoken voice for this agent (OpenAI Live voice name). */
   voice?: string;
+  /** "claude" for an agent on Claude Code, whose voice routes live under /claude/v1. */
+  kind?: "eve" | "claude";
 }
 
 export type VaultKind = "login" | "card" | "address" | "contact";

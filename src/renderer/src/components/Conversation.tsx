@@ -369,6 +369,7 @@ export function Conversation(): ReactNode {
       agentName: agent.name,
       sessionId: sessions[activeAgentId],
       voice: agent.voice ?? "marin",
+      ...(agent.kind ? { kind: agent.kind } : {}),
     });
   };
   const [voiceCapable, setVoiceCapable] = useState(false);
@@ -800,10 +801,15 @@ export function Conversation(): ReactNode {
             </select>
           </>
         ) : (
-          <>
+          // The name opens the agent's drawer: its computer, routines and settings.
+          <button
+            className="topbar__agent"
+            title={`${agent!.name}: computer, routines and settings`}
+            onClick={() => setPanel(panel === "overview" ? "none" : "overview")}
+          >
             <Avatar name={agent!.name} accent={agent!.accent} src={agent!.avatar} size={22} />
             <span className="topbar__title">{agent!.name}</span>
-          </>
+          </button>
         )}
         <div className="topbar__spacer" />
         {/* An agent on Claude Code works on its own machine: no folder here to give it. */}
