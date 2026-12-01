@@ -1261,7 +1261,11 @@ function AddLocalServer({
   const [name, setName] = useState(initial?.name ?? "");
   const [command, setCommand] = useState(initialLine);
   const [env, setEnv] = useState("");
-  const [folder, setFolder] = useState(initial?.cwd ?? "");
+  // Filled only from a string: `local-mcp.json` is hand-editable and only `id`
+  // is checked when it is read, so a stored `cwd` may be any JSON value. A
+  // field filled with one would throw on Save, and Edit is how a person would
+  // put a bad hand-edit right (KYB-690).
+  const [folder, setFolder] = useState(typeof initial?.cwd === "string" ? initial.cwd : "");
   const [stored, setStored] = useState<StoredEnv[]>(() =>
     Object.entries(initial?.env ?? {}).map(([key, sealed]) => ({ key, sealed, typed: "", shown: false })),
   );
@@ -1499,7 +1503,7 @@ function AddLocalServer({
           onChange={(e) => setFolder(e.target.value)}
         />
         <div className="muted" style={{ marginTop: 4 }}>
-          Leave empty to start in your home folder.
+          A full path. Leave empty to start in your home folder.
         </div>
       </div>
       <div className="field" style={{ marginBottom: 8 }}>
