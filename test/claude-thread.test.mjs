@@ -92,3 +92,17 @@ test("client ids are letters and digits the agent accepts", () => {
   assert.match(newClientId(), /^[A-Za-z0-9]{1,64}$/);
   assert.notEqual(newClientId(1, 0.1), newClientId(1, 0.2));
 });
+
+test("an answer's cards are read again and drawn under it as the turn's work", () => {
+  const stats = { kyb: 1, card: "stats", title: "Traffic", data: { tiles: [{ label: "Visitors", value: "1,200" }] } };
+  const broken = { kyb: 1, card: "stats", data: {} };
+  const t = readClaudeThread({ version: 1, items: [{ id: "a1", role: "agent", text: "Up a little.", at: at(1), cards: [stats, broken, "x"] }] });
+  assert.equal(t.items[0].cards.length, 1);
+  const blocks = claudeBlocks(t);
+  assert.equal(blocks[0].kind, "work");
+  assert.equal(blocks[0].steps[0].cards[0].card, "stats");
+  assert.equal(blocks[1].kind, "text");
+  assert.equal(blocks[1].text, "Up a little.");
+  const plain = claudeBlocks(readClaudeThread({ version: 1, items: [{ id: "a2", role: "agent", text: "hi", at: at(2) }] }));
+  assert.equal(plain.length, 1);
+});
