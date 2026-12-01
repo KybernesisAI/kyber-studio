@@ -1008,10 +1008,13 @@ function McpTab({ agent, query }: { agent: string; query: string }): ReactNode {
  *
  * Replaces exactly the entry that was opened: the `nth` of those with its id,
  * counted in the list as it is NOW. And it lays only what the form shows (name,
- * command line, env) over that entry as it is now, not as it was when the form
- * opened, so a Turn off made while the form was open survives, and so does
- * anything stored that the form does not show (`cwd`, `enabled`). If the entry
- * has gone in the meantime, nothing is put back.
+ * command line, env, working folder) over that entry as it is now, not as it
+ * was when the form opened, so a Turn off made while the form was open
+ * survives, and so does anything stored that the form does not show
+ * (`enabled`). The working folder is the form's (KYB-690): set when the form
+ * sends one, and the key removed when it does not, so an emptied field goes
+ * back to starting in the home folder. If the entry has gone in the meantime,
+ * nothing is put back.
  */
 function applyEdit(
   servers: readonly LocalMcpServer[],
@@ -1023,13 +1026,14 @@ function applyEdit(
     if (x.id !== target.server.id) return x;
     seen += 1;
     if (seen !== target.nth) return x;
-    const { env: _previous, ...rest } = x;
+    const { env: _previous, cwd: _folder, ...rest } = x;
     return {
       ...rest,
       name: edited.name,
       command: edited.command,
       args: edited.args,
       ...(edited.env ? { env: edited.env } : {}),
+      ...(edited.cwd !== undefined ? { cwd: edited.cwd } : {}),
     };
   });
 }
@@ -1235,8 +1239,9 @@ function emptiedFieldNote(removable: boolean, outcome: "stored" | "typed"): stri
 
 /**
  * The local half: a command this machine runs. Adds one, or with `initial`
- * changes one in place (KYB-591), keeping its id, its working folder and
- * anything else stored on it that this form does not show.
+ * changes one in place (KYB-591), keeping its id and anything else stored on
+ * it that this form does not show. The working folder is shown (KYB-690), and
+ * filled in from what is stored.
  */
 function AddLocalServer({
   initial,
@@ -1256,6 +1261,11 @@ function AddLocalServer({
   const [name, setName] = useState(initial?.name ?? "");
   const [command, setCommand] = useState(initialLine);
   const [env, setEnv] = useState("");
+  // Filled only from a string: `local-mcp.json` is hand-editable and only `id`
+  // is checked when it is read, so a stored `cwd` may be any JSON value. A
+  // field filled with one would throw on Save, and Edit is how a person would
+  // put a bad hand-edit right (KYB-690).
+  const [folder, setFolder] = useState(typeof initial?.cwd === "string" ? initial.cwd : "");
   const [stored, setStored] = useState<StoredEnv[]>(() =>
     Object.entries(initial?.env ?? {}).map(([key, sealed]) => ({ key, sealed, typed: "", shown: false })),
   );
@@ -1439,14 +1449,21 @@ function AddLocalServer({
       if (!ignoredBoxKeys.includes(key)) environment[key] = value;
     }
 
+    // An empty working folder is no setting at all, not `cwd: ""`, so the
+    // server starts in the home folder (KYB-690). Only surrounding spaces go:
+    // a folder may have a space in its name.
+    const cwd = folder.trim();
+
     // An edit sends only what the form shows; the panel lays it over the stored
-    // entry as it is at save time (`applyEdit`), which keeps `cwd` and the rest.
+    // entry as it is at save time (`applyEdit`), which keeps `enabled` and the
+    // rest.
     await onAdd({
       id: initial ? initial.id : freeId(idFromName(name), takenIds),
       name: name.trim(),
       command: bin!,
       args,
       ...(Object.keys(environment).length ? { env: environment } : {}),
+      ...(cwd ? { cwd } : {}),
       enabled: true,
     });
   };
@@ -1476,6 +1493,18 @@ function AddLocalServer({
           placeholder="npx -y @plaud-ai/mcp@latest"
           onChange={(e) => setCommand(e.target.value)}
         />
+      </div>
+      <div className="field" style={{ marginBottom: 8 }}>
+        <div className="field__label">Working folder</div>
+        <input
+          className="input"
+          value={folder}
+          spellCheck={false}
+          onChange={(e) => setFolder(e.target.value)}
+        />
+        <div className="muted" style={{ marginTop: 4 }}>
+          A full path. Leave empty to start in your home folder.
+        </div>
       </div>
       <div className="field" style={{ marginBottom: 8 }}>
         <div className="field__label">Environment (optional)</div>

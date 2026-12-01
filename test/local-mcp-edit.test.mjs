@@ -19,6 +19,8 @@ import { asRenderer } from "./helpers/mcp-wire.mjs";
  *  - AC9: the consent card names the server, not its id.
  *  - AC10: a grant is cleared with its server and before a new one takes its
  *    id, and never by a save over a config that cannot be read.
+ *  - KYB-690 AC3: a changed or removed working folder (`cwd`) stops a running
+ *    server, and the next call starts it in the folder now saved.
  *
  * The save goes through the handler `registerIpc` registered for
  * `studio:saveMcpServers`, invoked as `ipcMain` would, because the grant
@@ -339,6 +341,40 @@ test("AC7: on Windows, an edit to A stops A's whole tree through taskkill, and l
   await callServer({ serverId: "a", method: "tools/list" });
   assert.equal(spawned.length, 3, "A's next call did not start a new process");
   assert.equal(spawned[2].options.env.KEY, "second");
+});
+
+// ---- KYB-690 AC3: a changed working folder takes effect on the next start ---
+
+test("KYB-690 AC3: a changed working folder stops the server, and the next call starts in the new one", async () => {
+  fresh();
+  save([server({ cwd: "/old" })]);
+  await callServer({ serverId: "s1", method: "tools/list" });
+  assert.equal(spawned.length, 1, "precondition: the server did not start");
+  const first = spawned[0];
+  assert.equal(first.options.cwd, "/old", "precondition: the first start was not in /old");
+
+  save([{ ...listServers()[0], cwd: "/new" }]);
+  assert.equal(first.stops.length, 1, "the server in the old folder was not stopped");
+
+  await callServer({ serverId: "s1", method: "tools/list" });
+  assert.equal(spawned.length, 2, "the next call did not start a new process");
+  assert.equal(spawned.at(-1).options.cwd, "/new", "the next start was not in the new folder");
+});
+
+test("KYB-690 AC3: a working folder taken off stops the server, and the next call starts in the home folder", async () => {
+  fresh();
+  save([server({ cwd: "/old" })]);
+  await callServer({ serverId: "s1", method: "tools/list" });
+  const first = spawned[0];
+
+  const { cwd: _removed, ...rest } = listServers()[0];
+  save([rest]);
+  assert.equal(first.stops.length, 1, "the server in the old folder was not stopped");
+
+  await callServer({ serverId: "s1", method: "tools/list" });
+  assert.equal(spawned.length, 2, "the next call did not start a new process");
+  // `app.getPath` answers `dir` for every name in this file, home included.
+  assert.equal(spawned.at(-1).options.cwd, dir, "the next start was not in the home folder");
 });
 
 // ---- AC9: the consent card names the server ---------------------------------
