@@ -94,21 +94,33 @@ export type McpServersResult =
   | { ok: false; code: "MCP_CONFIG_UNREADABLE"; path: string; server?: UnreadableServer };
 
 /**
- * The server that made `local-mcp.json` unreadable, when one server's
- * environment is the reason (KYB-700), so the panel can say which entry to fix.
- * Absent for every other reason a config cannot be read.
+ * The server that made `local-mcp.json` unreadable, when one server is the
+ * reason, so the panel can say which entry to fix: its environment (KYB-700),
+ * or a field of the wrong type (KYB-704). Absent for every other reason a
+ * config cannot be read, a missing or non-text `id` among them.
  *
- * It names the server and never the key or the value: a value is a secret.
- * `index` counts from 0, as the file's `servers` array does. `name` is the
- * server's `name` when that is text and not empty, and otherwise its id.
- * `problem` is `"env-value"` when a value is not text, a number or true/false,
- * and `"env"` when the environment itself is not a map of names to values.
+ * It names the server and the field, and never a stored value: an env value
+ * is a secret, and `args` routinely carries one too. `index` counts from 0, as
+ * the file's `servers` array does. `name` is the server's `name` when that is
+ * text and not empty, and otherwise its id. `problem` is:
+ *
+ *  - `"env-value"` when an env value is not text, a number or true/false;
+ *  - `"env"` when the environment itself is not a map of names to values;
+ *  - `"name"` when `name` is missing or not text;
+ *  - `"command"` when `command` is missing, not text, or only spaces;
+ *  - `"args"` when `args` is missing, not an array, or holds something that is
+ *    not text;
+ *  - `"cwd"` when `cwd` is present and is not text, or is empty;
+ *  - `"enabled"` when `enabled` is present and is not `true` or `false`.
+ *
+ * Only the first problem found is named: env first, then the fields in the
+ * order above, and the first server with one. Others may remain.
  */
 export interface UnreadableServer {
   index: number;
   id: string;
   name: string;
-  problem: "env-value" | "env";
+  problem: "env-value" | "env" | "name" | "command" | "args" | "cwd" | "enabled";
 }
 
 /**

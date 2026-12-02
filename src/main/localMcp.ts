@@ -162,9 +162,10 @@ export function credentialFailureIds(): string[] {
  * asked only which servers exist. The main process may read `path`; the wire
  * gets the message, and the message names no file.
  *
- * `server` is a PROPERTY for the panel, set when one server's environment is
- * why the file was refused (KYB-700). It names the server, so the person can
- * find the entry to fix, and never the key or the value. The message may name
+ * `server` is a PROPERTY for the panel, set when one server's environment
+ * (KYB-700) or one of its fields (KYB-704) is why the file was refused. It
+ * names the server and the field, so the person can find the entry to fix,
+ * and never a key or a stored value. The message may name
  * the server's position and id, which `servers/list` already gives an agent,
  * and nothing more.
  */
@@ -265,7 +266,7 @@ function envValueText(value: unknown, numberText: string | undefined): string | 
 function settledEnv(
   env: unknown,
   numberText: WeakMap<object, Map<string, string>>,
-): { env: unknown } | { refused: UnreadableServer["problem"] } {
+): { env: unknown } | { refused: "env" | "env-value" } {
   if (env === undefined || env === null) return { env };
   if (typeof env !== "object" || Array.isArray(env)) return { refused: "env" };
   const texts = numberText.get(env);
@@ -610,6 +611,18 @@ function readStoredServers(): LocalMcpServer[] {
   // Refused, every save but "Move it aside" is refused too, so nothing is lost
   // while the person fixes the file. The panel names the server for that; the
   // message names its position and id, never a key or a value.
+  //
+  // The other fields are refused the same way, for the same reason (KYB-704).
+  // `LocalMcpServer` is a claim about data a person may have edited by hand,
+  // and TypeScript checks nothing at runtime: a `name` of 42 or an `args` of 42
+  // crashed the panel before it could offer "Move it aside", and a `command`
+  // of 42 or an `args` of [1, 2] reached the shell as text nobody wrote.
+  // Never repaired in memory: the panel saves the whole list it holds, so a
+  // repair would be written over the hand-edit by the next unrelated save.
+  //
+  // Env is checked first, so a file KYB-700 refused is refused with the same
+  // message as before. Then the fields, in a fixed order, and the first
+  // problem is the one named. A server passes through as the object parsed.
   const read: LocalMcpServer[] = [];
   for (let index = 0; index < servers.length; index += 1) {
     const server = servers[index] as LocalMcpServer & { env?: unknown; name?: unknown };
@@ -624,9 +637,63 @@ function readStoredServers(): LocalMcpServer[] {
         server: { index, id: server.id, name, problem: settled.refused },
       });
     }
+    const mistyped = mistypedField(server);
+    if (mistyped) {
+      const name = typeof server.name === "string" && server.name !== "" ? server.name : server.id;
+      throw new ConfigUnreadableError(
+        path,
+        `servers[${index}] (id ${JSON.stringify(server.id)}) has ${mistyped.what}`,
+        { server: { index, id: server.id, name, problem: mistyped.problem } },
+      );
+    }
     read.push(settled.env === server.env ? server : ({ ...server, env: settled.env } as LocalMcpServer));
   }
   return read;
+}
+
+/**
+ * The first field of a stored server whose type is wrong, in a fixed order,
+ * or `undefined` when every field is as Studio writes it (KYB-704).
+ *
+ * `what` completes "servers[i] (id "...") has ...". It names the field and
+ * what is wrong with its type, and never the value: the message is relayed to
+ * a remote agent, and `args` routinely carries a token.
+ *
+ * `name`, `command` and `args` are required, as every version of the form has
+ * written them. `cwd` and `enabled` may be absent, as they are when the form
+ * has no folder and in files written by hand; absent `enabled` is off, as it
+ * always has been. A `null` is present and so is refused: Studio never writes
+ * one for these fields.
+ */
+function mistypedField(server: {
+  name?: unknown;
+  command?: unknown;
+  args?: unknown;
+  cwd?: unknown;
+  enabled?: unknown;
+}): { problem: "name" | "command" | "args" | "cwd" | "enabled"; what: string } | undefined {
+  if (server.name === undefined) return { problem: "name", what: "no name" };
+  if (typeof server.name !== "string") return { problem: "name", what: "a name that is not text" };
+
+  if (server.command === undefined) return { problem: "command", what: "no command" };
+  if (typeof server.command !== "string") return { problem: "command", what: "a command that is not text" };
+  if (server.command.trim() === "") return { problem: "command", what: "a command that is blank" };
+
+  if (server.args === undefined) return { problem: "args", what: "no args" };
+  if (!Array.isArray(server.args)) return { problem: "args", what: "args that are not a list" };
+  if (!server.args.every((arg) => typeof arg === "string")) {
+    return { problem: "args", what: "args that are not all text" };
+  }
+
+  if (server.cwd !== undefined) {
+    if (typeof server.cwd !== "string") return { problem: "cwd", what: "a cwd that is not text" };
+    if (server.cwd === "") return { problem: "cwd", what: "a cwd that is empty" };
+  }
+
+  if (server.enabled !== undefined && typeof server.enabled !== "boolean") {
+    return { problem: "enabled", what: "an enabled setting that is not true or false" };
+  }
+  return undefined;
 }
 
 /**

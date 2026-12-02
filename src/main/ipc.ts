@@ -92,8 +92,8 @@ let pending: DeviceStart | null = null;
 
 /**
  * An unreadable config as a value. `server` is copied when the error carries
- * one, so the panel can name the server whose env made the file unreadable
- * (KYB-700); it names no key and no value. Left off otherwise, so every other
+ * one, so the panel can name the server that made the file unreadable, and
+ * which field (KYB-700, KYB-704); it names no key and no value. Left off otherwise, so every other
  * refusal is the same three fields as before.
  */
 function unreadableResult(error: ConfigUnreadableError): McpServersResult {
