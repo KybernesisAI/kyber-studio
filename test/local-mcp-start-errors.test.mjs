@@ -21,12 +21,12 @@ import { join, relative, sep } from "node:path";
  * same, so every line below is quote-free and reaches the shell as written.
  *
  * Every server that exits first reads one line, `read x;`, so it is still
- * running when the handshake is written to its stdin. A server that exits
- * before that write makes it fail with EPIPE, and nothing in `localMcp.ts`
- * listens for errors on stdin, so the EPIPE is thrown as an uncaught exception
- * and fails whichever test is running at random. That is a defect of its own,
- * present on the merge base, and outside these two tickets; the fixtures avoid
- * it rather than hide it.
+ * running when the handshake is written to its stdin, with one exception: the
+ * KYB-703 AC6 server whose stored command is a missing path itself. The shell
+ * exits at once, and the handshake write can fail with EPIPE. Before KYB-707
+ * nothing in `localMcp.ts` listened for errors on stdin, so that EPIPE was
+ * thrown as an uncaught exception and failed whichever test was running at
+ * random. That case was dropped for it, and is back since KYB-707's listener.
  *
  * POSIX only: the lines are POSIX shell, and on Windows the shell is `cmd.exe`
  * and `SHELL` is not read. The scripted-child case for KYB-703 AC5 is in
@@ -104,6 +104,7 @@ saveServers([
   server("long", "Long Line", `read x; echo ${LONG} >&2; exit 3`),
   server("bare", "No Newline", `read x; printf ${BARE} >&2; exit 3`),
   server("missing-command", "Missing Command", `read x; ${MISSING_COMMAND}`),
+  server("missing-command-bare", "Missing Command Bare", MISSING_COMMAND),
   server("prints-folder", "Prints Folder", "read x; pwd >&2; exit 3", { cwd: PRINTED_FOLDER }),
   server("plain", "Plain Server", "read x; exit 3"),
   server("gone-folder", "Gone Folder", "pwd >&2; exit 1", { cwd: GONE_FOLDER }),
@@ -118,6 +119,10 @@ test("the fixtures were stored as the form stores them", () => {
   const stored = listServers();
   assert.equal(stored.find((s) => s.id === "gone-folder")?.cwd, GONE_FOLDER);
   assert.equal(stored.find((s) => s.id === "file-folder")?.cwd, FILE_FOLDER);
+  assert.deepEqual(
+    stored.filter((s) => s.id === "missing-command-bare").map((s) => ({ command: s.command, args: s.args })),
+    [{ command: MISSING_COMMAND, args: [] }],
+  );
   assert.deepEqual(stored.find((s) => s.id === "one-line")?.args, ["x;", "echo", LINE_B, ">&2;", "echo", LINE_A, ">&2;", "exit", "3"]);
 });
 
@@ -250,6 +255,11 @@ test("KYB-703 fix: the panel still says why the shell could not start", posixOnl
 
 test("KYB-703 AC6: a command that is a missing path does not put the path on the wire", posixOnly, async () => {
   const { body } = await relayed("missing-command");
+  assertAbsent(JSON.stringify(body), [MISSING_COMMAND, ...partsBelowTmp(MISSING_COMMAND)], "the relayed body");
+});
+
+test("KYB-703 AC6: a stored command that is itself a missing path does not put the path on the wire", posixOnly, async () => {
+  const { body } = await relayed("missing-command-bare");
   assertAbsent(JSON.stringify(body), [MISSING_COMMAND, ...partsBelowTmp(MISSING_COMMAND)], "the relayed body");
 });
 

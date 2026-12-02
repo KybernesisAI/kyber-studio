@@ -90,7 +90,7 @@ mock.module("node:child_process", {
         return true;
       };
       child.unref = () => {};
-      child.stdin = {
+      child.stdin = Object.assign(new EventEmitter(), {
         write: (payload) => {
           for (const line of payload.split("\n")) {
             if (!line.trim()) continue;
@@ -101,7 +101,7 @@ mock.module("node:child_process", {
           }
           return true;
         },
-      };
+      });
       spawned.push(child);
       return child;
     },
