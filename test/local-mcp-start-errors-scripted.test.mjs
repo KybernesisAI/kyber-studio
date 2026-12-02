@@ -173,8 +173,12 @@ test("KYB-703 fix: the panel still shows Node's reason when the spawn fails", as
 
 // ── KYB-707: a write to a server that has already exited ────────────────────
 
-/** Run `fn`, and collect every uncaught exception thrown while it runs. */
-async function catchingUncaught(fn) {
+/**
+ * Run `fn`, and collect every uncaught exception thrown while it runs. This
+ * does not contain one: node:test's own handler still fails and ends the
+ * running test first. The list is what the assertions check if it does not.
+ */
+async function collectingUncaught(fn) {
   const uncaught = [];
   const onUncaught = (error) => uncaught.push(error);
   process.on("uncaughtException", onUncaught);
@@ -193,7 +197,7 @@ async function catchingUncaught(fn) {
 
 test("KYB-707 AC1: an EPIPE on the initialize write is not thrown", async () => {
   epipes.length = 0;
-  const { error, uncaught } = await catchingUncaught(() =>
+  const { error, uncaught } = await collectingUncaught(() =>
     callServer({ serverId: "epipe-quiet", method: "tools/list" }),
   );
   assert.equal(epipes.length, 1, "the scripted stdin did not fail exactly once");
@@ -207,14 +211,14 @@ test("KYB-707 AC1: an EPIPE on the initialize write is not thrown", async () => 
 });
 
 test("KYB-707 AC2: the call still fails with KYB-703's sentence", async () => {
-  const { error } = await catchingUncaught(() => callServer({ serverId: "epipe-quiet", method: "tools/list" }));
+  const { error } = await collectingUncaught(() => callServer({ serverId: "epipe-quiet", method: "tools/list" }));
   assert.ok(error, "callServer resolved for a server that exited");
   assert.equal(error.message, "Quiet Pipe Server exited (3) before answering.");
 });
 
 test("KYB-707 AC3: Test shows both of the server's last lines and no EPIPE", async () => {
   epipes.length = 0;
-  const { value } = await catchingUncaught(() => testServer("epipe-said"));
+  const { value } = await collectingUncaught(() => testServer("epipe-said"));
   assert.equal(epipes.length, 1, "the scripted stdin did not fail exactly once");
   assert.equal(value?.ok, false);
   assert.equal(typeof value.error, "string");
