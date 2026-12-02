@@ -110,8 +110,10 @@ export type McpServersResult =
  *  - `"command"` when `command` is missing, not text, or only spaces;
  *  - `"args"` when `args` is missing, not an array, or holds something that is
  *    not text;
- *  - `"cwd"` when `cwd` is present and is not text, or is empty;
- *  - `"enabled"` when `enabled` is present and is not `true` or `false`.
+ *  - `"cwd"` when `cwd` is present and is not text, or is empty (`null`
+ *    counts as absent);
+ *  - `"enabled"` when `enabled` is present and is not `true` or `false`
+ *    (`null` counts as absent).
  *
  * Only the first problem found is named. Servers are checked in order, and
  * within each one env first, then the fields in the order above. Others may

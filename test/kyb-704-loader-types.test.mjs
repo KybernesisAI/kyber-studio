@@ -110,6 +110,25 @@ const WRITTEN = [
   ["a server with enabled absent", { id: "unset", name: "Unset", command: "node", args: ["server.js"] }],
 ];
 
+/**
+ * `null` in `cwd` or `enabled` counts as absent (Paul, 2 December): every reader
+ * already treats it so, `cwd` through `?? home` and `enabled` read for truth.
+ * Not a shape Studio writes, so these are kept out of WRITTEN, but they load
+ * as the literal objects written, `null` and all, and are never repaired.
+ */
+const NULL_AS_ABSENT = [
+  ["a server with cwd null", { id: "nocwd", name: "No cwd", command: "node", args: ["server.js"], cwd: null, enabled: true }],
+  ["a server with enabled null", { id: "noenabled", name: "No enabled", command: "node", args: ["server.js"], enabled: null }],
+  ["a server with cwd and enabled both null", { id: "bothnull", name: "Both null", command: "node", args: [], cwd: null, enabled: null }],
+];
+
+for (const [label, server] of NULL_AS_ABSENT) {
+  test(`KYB-704 AC2: ${label} loads, as absent, and listServers() returns the object written`, () => {
+    main.givenStored([first(), server]);
+    assert.deepStrictEqual(listServers(), [first(), server]);
+  });
+}
+
 for (const [label, server] of WRITTEN) {
   test(`KYB-704 AC2: ${label} loads, and listServers() returns the object written`, () => {
     main.givenStored([first(), server]);

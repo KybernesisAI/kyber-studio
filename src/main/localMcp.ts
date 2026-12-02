@@ -665,8 +665,12 @@ function readStoredServers(): LocalMcpServer[] {
  * `name`, `command` and `args` are required, as every version of the form has
  * written them. `cwd` and `enabled` may be absent, as they are when the form
  * has no folder and in files written by hand; absent `enabled` is off, as it
- * always has been. A `null` is present and so is refused: Studio never writes
- * one for these fields.
+ * always has been. A `null` in either counts as absent, because every reader
+ * already treats it so: `cwd` is `server.cwd ?? home` at start and `enabled`
+ * is read for truth, so `null` is the home folder and off. Refusing it would
+ * take away the whole list over a value the code handles, and `env: null` is
+ * allowed too (KYB-700). An empty `cwd` is still refused: Node's `spawn`
+ * runs it in Studio's own folder, not the home folder.
  */
 function mistypedField(server: {
   name?: unknown;
@@ -688,12 +692,12 @@ function mistypedField(server: {
     return { problem: "args", what: "args that are not all text" };
   }
 
-  if (server.cwd !== undefined) {
+  if (server.cwd !== undefined && server.cwd !== null) {
     if (typeof server.cwd !== "string") return { problem: "cwd", what: "a cwd that is not text" };
     if (server.cwd === "") return { problem: "cwd", what: "a cwd that is empty" };
   }
 
-  if (server.enabled !== undefined && typeof server.enabled !== "boolean") {
+  if (server.enabled !== undefined && server.enabled !== null && typeof server.enabled !== "boolean") {
     return { problem: "enabled", what: "an enabled setting that is not true or false" };
   }
   return undefined;
