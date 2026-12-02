@@ -1,6 +1,7 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { killTree, shellInvocation } from "./platformShell";
 import { existsSync, mkdirSync, readFileSync, renameSync } from "node:fs";
+import { stat } from "node:fs/promises";
 import { join } from "node:path";
 import { app, safeStorage } from "electron";
 import { writeAtomic } from "./atomicWrite";
@@ -357,6 +358,111 @@ export class ServerCredentialsError extends Error {
     this.name = "ServerCredentialsError";
     this.reason = reason;
     this.keys = keys;
+  }
+}
+
+/**
+ * A server did not start, or exited before it answered (KYB-703, KYB-702).
+ *
+ * **`detail` is a PROPERTY and is never interpolated into `message`**, for the
+ * reason `ServerCredentialsError.keys` is one. `ensure` is on the relay path:
+ * `callServer` runs from `executeLocalAction`, and `relayErrorPayload` in
+ * `localExec.ts` posts `e.message` to `/api/local-exec/responses`, which a
+ * remote agent reads. The message is therefore a sentence that names the server
+ * and what went wrong, and nothing the server or the machine said.
+ *
+ * `detail` holds what the person needs in the panel to fix it:
+ * - when the server exited, its own last lines of stderr. Those routinely carry
+ *   connection strings, and through the login shell they also carry whatever
+ *   the user's profile prints (home folder, username, hostname);
+ * - when it could not start, Node's own message, which names the shell by its
+ *   full path (`spawn /bin/bash ENOENT`).
+ *
+ * It is empty when the message already says everything, as the working-folder
+ * sentences do. `startErrorText` is how the panel reads it, and the panel is the
+ * only reader: `testServer` and `authenticate`, neither on the relay path.
+ *
+ * Own and enumerable on purpose, as `keys` is: a change that serialised the
+ * whole error onto the wire would then carry it, and a test would see it.
+ */
+export class ServerStartError extends Error {
+  /** For the panel only. Never put on the wire. May be empty. */
+  readonly detail: string;
+
+  constructor(message: string, detail = "") {
+    super(message);
+    this.name = "ServerStartError";
+    this.detail = detail;
+  }
+}
+
+/**
+ * What the panel shows for a failed call: a start error's `detail` when it has
+ * one, and the message otherwise. Not for the relay, which reads `.message`.
+ */
+export function startErrorText(error: unknown, fallback: string): string {
+  if (error instanceof ServerStartError && error.detail) return error.detail;
+  return error instanceof Error ? error.message : fallback;
+}
+
+/**
+ * Why a server could not start, as a `ServerStartError` that is safe to relay.
+ *
+ * The working folder is looked at only here, after a failure, so a healthy
+ * start costs nothing extra (KYB-702). It is consulted only for the two codes
+ * a missing folder or a file in its place produces, and only when a folder is
+ * set: `ENOENT` with a good folder means the shell itself is missing, and must
+ * not be called a folder problem. A folder that exists but cannot be entered
+ * (`EACCES`) is not one of them: it gets the general sentence, and the panel
+ * shows Node's message, which names the shell, as it did before. Asynchronous
+ * because the folder may be on a drive that has gone away, and a synchronous
+ * look at one can hold the main process.
+ *
+ * No sentence here names the folder, the shell or the command. A `cwd` usually
+ * sits under the home folder, and the message travels to a remote agent; the
+ * person can see the folder by opening **Edit** on the server.
+ */
+async function startFailure(server: LocalMcpServer, error: unknown): Promise<ServerStartError> {
+  const code = (error as NodeJS.ErrnoException | undefined)?.code;
+  if ((code === "ENOENT" || code === "ENOTDIR") && server.cwd) {
+    const folder = await folderState(server.cwd);
+    if (folder === "missing") {
+      return new ServerStartError(`${server.name} could not start: its working folder does not exist.`);
+    }
+    if (folder === "not-a-folder") {
+      return new ServerStartError(`${server.name} could not start: its working folder is not a folder.`);
+    }
+  }
+  return new ServerStartError(
+    `${server.name} could not start.`,
+    error instanceof Error ? error.message : String(error),
+  );
+}
+
+async function folderState(path: string): Promise<"folder" | "missing" | "not-a-folder" | "unknown"> {
+  try {
+    return (await stat(path)).isDirectory() ? "folder" : "not-a-folder";
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    // ENOTDIR here is a path through a file, `/a/file/b`: nothing is there.
+    // Anything else says nothing about the folder, so claim nothing.
+    return code === "ENOENT" || code === "ENOTDIR" ? "missing" : "unknown";
+  }
+}
+
+/**
+ * A `spawn` that threw rather than emitting `error`, carried from `ensure` to
+ * `callServer`, which replaces it with a `startFailure` before anyone sees it.
+ * The message is a fixed sentence all the same, in case it ever escapes: the
+ * original names a path as often as not.
+ */
+class SpawnThrew extends Error {
+  readonly original: unknown;
+
+  constructor(original: unknown) {
+    super("The server could not be started.");
+    this.name = "SpawnThrew";
+    this.original = original;
   }
 }
 
@@ -782,6 +888,21 @@ export function revealEnvValue(
  *
  * Deliberately lazy: a server that nothing has asked for should not be holding
  * a database connection open on someone's laptop all day.
+ *
+ * **Synchronous on purpose, and it must stay so.** Node reports a spawn that
+ * fails with `ENOENT` (a missing shell, or a missing working folder) by
+ * emitting `error` on the next tick. `callServer` registers the handshake's
+ * pending call straight after this returns, in the same tick, so the `error`
+ * handler finds it and rejects it. An `async ensure` awaited by `callServer`
+ * moves that registration into a microtask; entered from a macrotask, as
+ * `ipcMain.handle` enters `testServer` and `authenticate`, the next-tick queue
+ * drains first, the handler finds nothing pending, and the call waits out its
+ * 180-second handshake timeout instead of failing at once. Measured on this
+ * branch before it was fixed; test/local-mcp-start-errors.test.mjs pins it.
+ *
+ * A `spawn` that throws instead is rethrown as a `SpawnThrew`, for
+ * `callServer` to explain: explaining it needs a look at the folder, which is
+ * asynchronous, and nothing may be awaited here.
  */
 function ensure(server: LocalMcpServer): Running {
   const live = running.get(server.id);
@@ -836,12 +957,24 @@ function ensure(server: LocalMcpServer): Running {
   // local-mcp.json can defeat that; see the ticket linked from Lane A.
   const line = [server.command, ...server.args].join(" ");
   const invocation = shellInvocation(line);
-  const child = spawn(invocation.file, invocation.args, {
-    cwd: server.cwd ?? app.getPath("home"),
-    env: { ...process.env, ...env },
-    stdio: ["pipe", "pipe", "pipe"],
-    windowsVerbatimArguments: invocation.windowsVerbatimArguments,
-  }) as ChildProcessWithoutNullStreams;
+  let child: ChildProcessWithoutNullStreams;
+  try {
+    child = spawn(invocation.file, invocation.args, {
+      cwd: server.cwd ?? app.getPath("home"),
+      env: { ...process.env, ...env },
+      stdio: ["pipe", "pipe", "pipe"],
+      windowsVerbatimArguments: invocation.windowsVerbatimArguments,
+    }) as ChildProcessWithoutNullStreams;
+  } catch (error) {
+    // Some failures throw here rather than emitting `error`: a working folder
+    // that is a file (`spawn ENOTDIR`), but also a shell path through a file,
+    // which throws the same code. So `callServer` looks at the folder before
+    // anything is said about it. Nothing has been registered in `running` for
+    // this start and no call is pending on it, so there is nothing to clean
+    // up; an entry still there belongs to an earlier, killed process, and its
+    // own `exit` handler removes it.
+    throw new SpawnThrew(error);
+  }
 
   const state: Running = {
     child,
@@ -897,22 +1030,39 @@ function ensure(server: LocalMcpServer): Running {
   // A command that cannot start at all — ENOENT, no permission — emits this and
   // nothing else. Without it every pending call simply waited out its timeout,
   // so a typo in a command looked identical to a server thinking hard.
+  //
+  // Node's own error is NOT what the callers get: its message names the shell
+  // by its full path, and the message is relayed to the agent (KYB-703). It is
+  // kept as `detail` for the panel. The waiting calls are taken out now, before
+  // the folder is looked at, so that an `exit` arriving meanwhile cannot answer
+  // them with a different sentence.
   child.on("error", (error) => {
     state.log.push(`could not start: ${error.message}`);
-    for (const waiting of state.pending.values()) waiting.reject(error);
+    const waiting = [...state.pending.values()];
     state.pending.clear();
     state.ready = undefined;
     if (running.get(server.id) === state) running.delete(server.id);
+    void startFailure(server, error).then((failure) => {
+      for (const call of waiting) call.reject(failure);
+    });
   });
 
   child.on("exit", (code) => {
     state.ready = undefined;
     // A server that exits during startup has usually said why on stderr — and
     // has certainly not answered the call that started it.
+    //
+    // What it said goes in `detail`, for the panel, and never in the message,
+    // which is relayed to the agent (KYB-703). The stderr handler above keeps
+    // these lines in memory only because they routinely carry connection
+    // strings, and through the login shell whatever the user's profile prints.
     if (state.pending.size) {
       const said = state.log.slice(-2).join(" · ");
-      const detail = said || `${server.name} exited (${code ?? "no code"}) before answering.`;
-      for (const waiting of state.pending.values()) waiting.reject(new Error(detail));
+      const failure = new ServerStartError(
+        `${server.name} exited (${code ?? "no code"}) before answering.`,
+        said,
+      );
+      for (const waiting of state.pending.values()) waiting.reject(failure);
       state.pending.clear();
     }
     // Only if it is still this process. A save stops a server and the next
@@ -1008,7 +1158,17 @@ export async function callServer(input: {
   const server = listServers().find((s) => s.id === input.serverId && s.enabled);
   if (!server) throw new Error(`No local MCP server called ${input.serverId} is set up here.`);
 
-  const state = ensure(server);
+  // `ensure` stays synchronous so that the handshake below registers its
+  // pending call in the same tick as the spawn; see the comment on `ensure`.
+  // Only a `spawn` that threw is explained here, and it reaches the caller as
+  // a rejection because this function is async.
+  let state: Running;
+  try {
+    state = ensure(server);
+  } catch (error) {
+    if (error instanceof SpawnThrew) throw await startFailure(server, error.original);
+    throw error;
+  }
   await handshake(state, server.name);
   return await send(state, server.name, input.method, input.params, input.timeoutMs ?? 60_000);
 }
@@ -1070,11 +1230,14 @@ export async function testServer(id: string): Promise<{
     const status = serverStatus(id);
     // The server's own last words are far more useful than our timeout: they
     // say "missing API key" or "sign in at …" where we can only say it went
-    // quiet.
+    // quiet. `serverStatus` has them only while the process is still running,
+    // which is the timeout case. A server that exited or never started has
+    // already left `running`, so its log here is empty, and its last words (or
+    // Node's reason it could not start) arrive as the error's `detail`.
     const said = status.log.filter((l) => !/^\s*$/.test(l)).slice(-2).join(" · ");
     return {
       ok: false,
-      error: said || (error instanceof Error ? error.message : String(error)),
+      error: said || startErrorText(error, String(error)),
       ...(status.signInUrl ? { signInUrl: status.signInUrl } : {}),
     };
   }
@@ -1121,10 +1284,8 @@ export async function authenticate(id: string): Promise<{
       .map((t) => t.name)
       .find((name) => /^(login|log_in|sign_in|signin|authenticate|connect|authorize)$/i.test(name));
   } catch (error) {
-    return {
-      ok: false,
-      message: error instanceof Error ? error.message : "That server did not answer.",
-    };
+    // The panel's text, so a server that exited shows its own last words.
+    return { ok: false, message: startErrorText(error, "That server did not answer.") };
   }
 
   if (loginTool) {
@@ -1143,10 +1304,7 @@ export async function authenticate(id: string): Promise<{
       if (result?.isError) return { ok: false, message: text || "Sign-in failed." };
       return { ok: true, message: text || `Signed in to ${server.name}.` };
     } catch (error) {
-      return {
-        ok: false,
-        message: error instanceof Error ? error.message : "Sign-in failed.",
-      };
+      return { ok: false, message: startErrorText(error, "Sign-in failed.") };
     }
   }
 
