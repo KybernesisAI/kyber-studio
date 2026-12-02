@@ -113,8 +113,9 @@ export type McpServersResult =
  *  - `"cwd"` when `cwd` is present and is not text, or is empty;
  *  - `"enabled"` when `enabled` is present and is not `true` or `false`.
  *
- * Only the first problem found is named: env first, then the fields in the
- * order above, and the first server with one. Others may remain.
+ * Only the first problem found is named. Servers are checked in order, and
+ * within each one env first, then the fields in the order above. Others may
+ * remain.
  */
 export interface UnreadableServer {
   index: number;

@@ -620,9 +620,12 @@ function readStoredServers(): LocalMcpServer[] {
   // Never repaired in memory: the panel saves the whole list it holds, so a
   // repair would be written over the hand-edit by the next unrelated save.
   //
-  // Env is checked first, so a file KYB-700 refused is refused with the same
-  // message as before. Then the fields, in a fixed order, and the first
-  // problem is the one named. A server passes through as the object parsed.
+  // Servers are checked in order. Within each one env is checked first, so a
+  // server KYB-700 refused is refused with the same message as before, and
+  // then the fields, in a fixed order. The first problem found is the one
+  // named, so a file KYB-700 refused for a later server may now be refused
+  // for an earlier server's field instead. A server passes through as the
+  // object parsed.
   const read: LocalMcpServer[] = [];
   for (let index = 0; index < servers.length; index += 1) {
     const server = servers[index] as LocalMcpServer & { env?: unknown; name?: unknown };
