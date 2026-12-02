@@ -77,7 +77,7 @@ mock.module("node:child_process", {
       // Answer anything with an id, so the handshake completes. A notification
       // carries none and must not be answered, which is also what a real
       // server does.
-      child.stdin = {
+      child.stdin = Object.assign(new EventEmitter(), {
         write: (payload) => {
           for (const line of payload.split("\n")) {
             const trimmed = line.trim();
@@ -90,7 +90,7 @@ mock.module("node:child_process", {
           }
           return true;
         },
-      };
+      });
       spawned.push(child);
       return child;
     },

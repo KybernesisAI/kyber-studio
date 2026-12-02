@@ -985,6 +985,14 @@ function ensure(server: LocalMcpServer): Running {
     startedAt: Date.now(),
   };
 
+  // A write to a server that has already exited fails with EPIPE, and a stream
+  // `error` with no listener is thrown in the main process (KYB-707). Attached
+  // here, before the first write. Swallowed, not logged: the exit handler
+  // below rejects every pending call with KYB-703's sentence, and a line
+  // pushed into `state.log` would displace one of the server's own last two.
+  // A child that stays alive after a failed write is bounded by `send`'s timeouts.
+  child.stdin.on("error", () => {});
+
   child.stdout.on("data", (chunk: Buffer) => {
     state.buffer += chunk.toString("utf8");
     let newline = state.buffer.indexOf("\n");
