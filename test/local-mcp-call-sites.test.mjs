@@ -183,7 +183,9 @@ test("a file that parses but carries no servers array is unreadable, not empty",
     "[]",
     '{"servers":{}}',
     '{"servers":"none"}',
-    '{"servers":[{"name":"no id here"}]}',
+    // Otherwise whole, so only the missing id can refuse it: KYB-704 refuses a
+    // server with no command, which would hide a broken id check.
+    '{"servers":[{"name":"no id here","command":"npx","args":[]}]}',
   ]) {
     writeFileSync(configPath(), damaged, "utf8");
     assert.throws(
