@@ -1,3 +1,4 @@
+import { agentProbe, type ClaudeCallInput, claudeCall } from "./claudeAgent";
 import { BrowserWindow, Notification, ipcMain, safeStorage, shell, type WebContents } from "electron";
 import type { Attachment } from "../shared/ipc";
 import type {
@@ -234,6 +235,8 @@ export function registerIpc(): void {
   ipcMain.handle("studio:agentInfo", (_e, url: string) => agentInfo(url));
 
   ipcMain.handle("studio:agentHealth", (_e, url: string) => agentHealth(url));
+  ipcMain.handle("studio:agentProbe", (_e, url: string) => agentProbe(url));
+  ipcMain.handle("studio:claude", (_e, input: ClaudeCallInput) => claudeCall(input));
 
   ipcMain.handle(
     "studio:localAnswer",

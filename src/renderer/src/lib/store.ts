@@ -10,6 +10,7 @@ import { ROOM_PREFIX, isRoomId } from "@shared/types";
 import { recipientsFor, type RoomPolicy } from "@shared/addressing";
 import { reconcile } from "@shared/sessionReplay";
 import { isThreadBlock, newReports, placeThreadBlocks, readThreadView, recapOf, reportLabel, threadBlocks, type ThreadView } from "@shared/thread";
+import { approvalIdOf, claudeActivity, claudeBlocks, type ClaudeThread, newClientId, pendingBlockId, readClaudeThread } from "@shared/claudeThread";
 
 /**
  * Renderer state.
@@ -1739,6 +1740,10 @@ export const useStore = create<State>((set, get) => ({
     }));
     // Opening is when a conversation is worth fetching, not launch: a person
     // with thirty agents would otherwise pay for thirty replays to read one.
+    if (isClaude(get, id)) {
+      watchClaude(get, set, id);
+      return;
+    }
     void get().hydrate(id);
     if (!isRoomId(id)) void get().loadThread(id);
   },
@@ -1785,8 +1790,10 @@ export const useStore = create<State>((set, get) => ({
       // Directory rows name the agent by its registered name; older rows from
       // this app carry its id. Resolve either to the local agent, and skip what
       // is not one of ours (a room, an agent no longer granted).
+      // An agent on Claude Code keeps one conversation of its own and is read from it,
+      // so directory rows (an eve agent it replaced may have left some) never apply.
       const resolve = (name: string): Agent | undefined =>
-        get().agents.find((a) => a.registeredName === name || a.id === name || a.name === name);
+        get().agents.find((a) => (a.registeredName === name || a.id === name || a.name === name) && a.kind !== "claude");
       const localLastAt = (agentId: string): number => {
         const local = get().conversations[agentId] ?? [];
         return local.length ? Math.max(...local.map((b) => b.at)) : 0;
@@ -1944,7 +1951,7 @@ export const useStore = create<State>((set, get) => ({
    * replacing a live transcript with a reconstruction can only lose detail.
    */
   hydrate: async (agentId, mode = "fill") => {
-    if (!window.studio) return;
+    if (!window.studio || isClaude(get, agentId)) return;
     const sessionId = get().sessions[agentId];
     if (!sessionId) return;
     if (isGone(get, agentId, sessionId)) {
@@ -2223,7 +2230,7 @@ export const useStore = create<State>((set, get) => ({
   setPanel: (panel) => set({ panel, activeRoutineId: null }),
   loadSessions: async (agentId, requested) => {
     const agent = get().agents.find((a) => a.id === agentId);
-    if (!window.studio || !agent?.url) return [];
+    if (!window.studio || !agent?.url || agent.kind === "claude") return [];
     const filter = requested ?? threadFilterFor(get().prefs, agentId);
     const seq = (sessionsSent.get(agentId) ?? 0) + 1;
     sessionsSent.set(agentId, seq);
@@ -2290,7 +2297,7 @@ export const useStore = create<State>((set, get) => ({
   },
   loadThread: async (agentId) => {
     const agent = get().agents.find((a) => a.id === agentId);
-    if (!window.studio || !agent?.url || isRoomId(agentId)) return;
+    if (!window.studio || !agent?.url || isRoomId(agentId) || agent.kind === "claude") return;
     let res: { ok: boolean; status: number; data: unknown };
     try {
       res = await window.studio.manage({ url: agent.url, path: "/thread" });
@@ -2431,6 +2438,7 @@ export const useStore = create<State>((set, get) => ({
     void get().loadSessions(agentId);
   },
   openSession: async (agentId, sessionId, opts) => {
+    if (isClaude(get, agentId)) return;
     if (get().sessions[agentId] === sessionId) return;
     if (get().inflight[agentId]) return; // a turn is running in the current thread; let it finish
     // On an agent that keeps one thread, anything but the conversation the
@@ -2476,6 +2484,7 @@ export const useStore = create<State>((set, get) => ({
     await get().hydrate(agentId, returning ? "merge" : "fill");
   },
   openThread: async (agentId) => {
+    if (isClaude(get, agentId)) return;
     const thread = get().threads[agentId];
     if (!thread || get().inflight[agentId]) return;
     // A thread that still names a conversation the agent no longer has is
@@ -2548,6 +2557,8 @@ export const useStore = create<State>((set, get) => ({
       .catch(() => note(`${routine} could not start`));
   },
   startConversation: (agentId) => {
+    // An agent on Claude Code keeps one conversation of its own: nothing to start.
+    if (isClaude(get, agentId)) return;
     // A turn is running in the current thread; let it finish (as openSession).
     if (get().inflight[agentId]) return;
     const agent = get().agents.find((a) => a.id === agentId);
@@ -2606,7 +2617,10 @@ export const useStore = create<State>((set, get) => ({
     if (!window.studio || !agent?.url) return;
     // An agent without the management routes answers 404; an agent with them
     // and no computer answers { computer: null }. Both are "no card".
-    const res = await window.studio.manage({ url: agent.url, path: "/computer" });
+    const res =
+      agent.kind === "claude"
+        ? await window.studio.claude({ url: agent.url, path: "/computer" })
+        : await window.studio.manage({ url: agent.url, path: "/computer" });
     const computer = res.ok ? ((res.data as { computer?: ComputerInfo | null }).computer ?? null) : null;
     set((s) => ({ computers: { ...s.computers, [agentId]: computer } }));
   },
@@ -2709,6 +2723,10 @@ export const useStore = create<State>((set, get) => ({
   },
 
   send: (agentId, text, fromQueue, attachments) => {
+    if (isClaude(get, agentId)) {
+      sendClaude(get, set, agentId, text);
+      return;
+    }
     // A retired thread cannot be continued (KYB-649). The composer is already
     // closed on one; this is for every other way in — voice, a queued message.
     // Nor a drawer pick the agent no longer has (KYB-662). One rule with the
@@ -3167,6 +3185,18 @@ export const useStore = create<State>((set, get) => ({
     const agent = get().agents.find((a) => a.id === agentId);
     if (!window.studio || !agent?.url) return;
 
+    // A permission prompt on an agent that runs on Claude Code. 404 means it was
+    // answered somewhere else first; the next read takes the card away either way.
+    const approvalId = agent.kind === "claude" ? approvalIdOf(blockId) : null;
+    if (approvalId) {
+      void window.studio
+        .claude({ url: agent.url, path: `/approvals/${approvalId}`, method: "POST", body: { allow: answer.optionId === "allow" } })
+        .then((res) => {
+          if (!res.ok) console.log(`[claude] approval ${approvalId}: ${res.status}`);
+        });
+      return;
+    }
+
     /**
      * A routine's question. Its run is a background session of its own, so
      * the answer goes there, through the thread route that checks it reported
@@ -3584,6 +3614,7 @@ export const useStore = create<State>((set, get) => ({
             // address is not being alive, and calling it "online" here is what
             // made a registration whose machine was long gone look healthy.
             status: (r.hasUrl ?? r.reachable) ? (prior?.status ?? "unknown") : "offline",
+            kind: prior?.kind,
             title: prior?.title,
             description: prior?.description,
             lastMessageAt: prior?.lastMessageAt,
@@ -3672,19 +3703,24 @@ export const useStore = create<State>((set, get) => ({
       .map((a) => ({ id: a.id, url: a.url as string }));
     await Promise.all(
       targets.map(async ({ id, url }) => {
-        const live = await window.studio!.agentHealth(url);
+        // A main process without the probe (or one that answers nothing) is asked the old way.
+        const probed = await window.studio!.agentProbe?.(url).catch(() => undefined);
+        const { live, kind } = probed ?? { live: await window.studio!.agentHealth(url), kind: undefined };
         set((s) => ({
           agents: s.agents.map((a) =>
-            a.id === id ? { ...a, status: live ? "online" : "offline" } : a,
+            a.id === id ? { ...a, status: live ? "online" : "offline", ...(kind ? { kind } : {}) } : a,
           ),
         }));
+        // Learned only now that it runs on Claude Code: if it is the one on screen, read
+        // its conversation in place of the eve path select() took.
+        if (kind === "claude" && get().activeAgentId === id) watchClaude(get, set, id);
       }),
     );
   },
 
   loadAgentInfo: async (agentId) => {
     const agent = get().agents.find((a) => a.id === agentId);
-    if (!window.studio || !agent?.url) return;
+    if (!window.studio || !agent?.url || agent.kind === "claude") return;
     const raw = await window.studio.agentInfo(agent.url);
     if (!raw) return;
     // Flatten eve's nested payload once, here, so no component has to know its
@@ -3818,3 +3854,105 @@ export const useStore = create<State>((set, get) => ({
     set({ authState: "signed-out", account: null, sessions: {}, streamIndexes: {}, directoryLoading: false, authError: null });
   },
 }));
+
+// ---------------------------------------------------------------------------
+// Agents that run on Claude Code (shared/claudeThread.ts).
+//
+// The agent keeps one conversation of its own, and this app is a window onto it: the
+// conversation shown is whatever the agent's latest read says, plus this device's own
+// messages it has not recorded yet. One long-poll loop runs while the agent is on screen.
+
+type StoreGet = () => State;
+type StoreSet = (partial: Partial<State> | ((s: State) => Partial<State>)) => void;
+
+function isClaude(get: StoreGet, agentId: string): boolean {
+  return get().agents.find((a) => a.id === agentId)?.kind === "claude";
+}
+
+/** The generation of each agent's loop; a newer one (or leaving the agent) ends the older. */
+const claudeLoops = new Map<string, number>();
+
+function applyClaude(get: StoreGet, set: StoreSet, agentId: string, thread: ClaudeThread): void {
+  set((s) => {
+    const blocks = claudeBlocks(thread, s.conversations[agentId] ?? []);
+    const last = [...blocks].reverse().find((b): b is Extract<Block, { kind: "text" }> => b.kind === "text");
+    return {
+      conversations: { ...s.conversations, [agentId]: blocks },
+      activity: { ...s.activity, [agentId]: claudeActivity(thread) },
+      agents: s.agents.map((a) =>
+        a.id === agentId && last ? { ...a, lastMessageAt: last.at, lastMessagePreview: last.text.slice(0, 200) } : a,
+      ),
+    };
+  });
+  get().persist();
+}
+
+function watchClaude(get: StoreGet, set: StoreSet, agentId: string): void {
+  const generation = (claudeLoops.get(agentId) ?? 0) + 1;
+  claudeLoops.set(agentId, generation);
+  const current = (): boolean => claudeLoops.get(agentId) === generation && get().activeAgentId === agentId;
+  void (async () => {
+    let version = -1;
+    let failures = 0;
+    while (current()) {
+      const agent = get().agents.find((a) => a.id === agentId);
+      if (!agent?.url || !window.studio) break;
+      const path = version < 0 ? "/thread?limit=150" : `/thread/wait?version=${version}&limit=150`;
+      const res = await window.studio.claude({ url: agent.url, path, timeoutMs: 40_000 });
+      if (!current()) break;
+      const thread = res.ok ? readClaudeThread(res.data) : null;
+      if (!thread) {
+        failures += 1;
+        const why = (res.data as { error?: unknown } | null)?.error;
+        console.log(`[claude] ${agent.name}: read failed (${res.status}${typeof why === "string" ? `: ${why}` : ""})`);
+        set((s) => ({ activity: { ...s.activity, [agentId]: null } }));
+        if (failures >= 3) {
+          set((s) => ({ agents: s.agents.map((a) => (a.id === agentId ? { ...a, status: "offline" } : a)) }));
+        }
+        version = -1;
+        await new Promise((r) => setTimeout(r, Math.min(30_000, 2_000 * failures)));
+        continue;
+      }
+      if (failures) set((s) => ({ agents: s.agents.map((a) => (a.id === agentId ? { ...a, status: "online" } : a)) }));
+      failures = 0;
+      version = thread.version;
+      applyClaude(get, set, agentId, thread);
+    }
+    if (claudeLoops.get(agentId) === generation) claudeLoops.delete(agentId);
+  })();
+}
+
+function sendClaude(get: StoreGet, set: StoreSet, agentId: string, text: string): void {
+  const agent = get().agents.find((a) => a.id === agentId);
+  if (!agent?.url || !window.studio || !text.trim()) return;
+  const clientId = newClientId();
+  const at = Date.now();
+  set((s) => ({
+    conversations: {
+      ...s.conversations,
+      [agentId]: [...(s.conversations[agentId] ?? []), { kind: "text", id: pendingBlockId(clientId), role: "user", text, at }],
+    },
+    activity: { ...s.activity, [agentId]: "Sending…" },
+    agents: s.agents.map((a) => (a.id === agentId ? { ...a, lastMessageAt: at, lastMessagePreview: text.slice(0, 200) } : a)),
+  }));
+  get().persist();
+  void window.studio
+    .claude({ url: agent.url, path: "/messages", method: "POST", body: { text, clientId } })
+    .then((res) => {
+      if (res.ok) {
+        if (!claudeLoops.has(agentId) && get().activeAgentId === agentId) watchClaude(get, set, agentId);
+        return;
+      }
+      const why = (res.data as { error?: unknown } | null)?.error;
+      const reason = typeof why === "string" ? why : `the agent answered ${res.status || "nothing"}`;
+      set((s) => ({
+        activity: { ...s.activity, [agentId]: null },
+        conversations: {
+          ...s.conversations,
+          [agentId]: (s.conversations[agentId] ?? []).map((b) =>
+            b.id === pendingBlockId(clientId) && b.kind === "text" ? { ...b, text: `${text}\n\n_Not sent: ${reason}_` } : b,
+          ),
+        },
+      }));
+    });
+}

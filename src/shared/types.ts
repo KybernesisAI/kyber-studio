@@ -50,6 +50,12 @@ export interface Agent {
   notifications?: boolean;
   /** Populated from the transport; never assumed. */
   status?: "online" | "offline" | "unknown";
+  /**
+   * What serves it: an eve deployment (the default), or Claude Code ("claude"), which
+   * keeps one conversation of its own and speaks the small protocol in
+   * `shared/claudeThread.ts`. Learned from the agent's own health answer.
+   */
+  kind?: "eve" | "claude";
   lastMessageAt?: number;
   lastMessagePreview?: string;
 }
@@ -103,6 +109,12 @@ export type Block =
        * disagreed with each other.
        */
       speaker?: { id: string; name: string; accent: string };
+      /**
+       * Where the person's words were said, when not in this app: an agent that keeps
+       * one conversation of its own (a Claude Code agent) shows what its owner said to it
+       * in Buzz too, labelled.
+       */
+      via?: string;
     }
   | { kind: "peer-activity"; id: string; at: number; events: PeerEvent[] }
   | {
