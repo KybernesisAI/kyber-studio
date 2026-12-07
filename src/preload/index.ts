@@ -90,6 +90,8 @@ const studio: StudioApi = {
   mcpServers: () => ipcRenderer.invoke("studio:mcpServers"),
   credentialStoreAvailable: () => ipcRenderer.invoke("studio:credentialStoreAvailable"),
   revealMcpEnv: (id, key) => ipcRenderer.invoke("studio:revealMcpEnv", id, key),
+  mcpServerGrants: () => ipcRenderer.invoke("studio:mcpServerGrants"),
+  setMcpServerGrant: (input) => ipcRenderer.invoke("studio:setMcpServerGrant", input),
   // `options` is forwarded, not dropped. Without it the quarantine escape
   // hatch is unreachable from the renderer and a damaged config can never be
   // recovered from inside the app.

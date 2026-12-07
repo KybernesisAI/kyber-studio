@@ -51,6 +51,23 @@ export type RevealMcpEnvResult =
   | { ok: true; value: string }
   | { ok: false; reason: "store-unavailable" | "needs-re-entry" | "not-found" };
 
+/** One stored server's agent grant, the `mcp:<id>` record (KYB-706). */
+export interface McpServerGrant {
+  id: string;
+  value: "always" | "ask" | "never";
+}
+
+/**
+ * What `mcpServerGrants` and `setMcpServerGrant` answer with. The grants come
+ * as pairs, one per stored id, because an id is whatever the hand-editable
+ * file says and the context bridge drops an own `__proto__` key (KYB-700).
+ * `unreadable` is a config that cannot be read; the other two are a set the
+ * main process refused, having written nothing.
+ */
+export type McpServerGrantsResult =
+  | { ok: true; grants: McpServerGrant[] }
+  | { ok: false; reason: "unreadable" | "unknown-server" | "bad-value" };
+
 /** How a save should behave when the config already on disk cannot be read. */
 export interface SaveMcpServersOptions {
   /**
@@ -438,6 +455,14 @@ export interface StudioApi {
    */
   credentialStoreAvailable(): Promise<CredentialStoreAnswer>;
   revealMcpEnv(id: string, key: string): Promise<RevealMcpEnvResult>;
+  /** Whether agents may start and use each stored local server without a card (KYB-706). */
+  mcpServerGrants(): Promise<McpServerGrantsResult>;
+  /**
+   * Allow agents to start and use one stored local server without a card, or
+   * set it back to Ask. Main refuses an id that is not stored and any other
+   * value, and then writes nothing.
+   */
+  setMcpServerGrant(input: { id: string; value: "always" | "ask" }): Promise<McpServerGrantsResult>;
   /** Write the local servers, each `env` sent as pairs: see {@link EnvPairs}. */
   saveMcpServers(
     servers: LocalMcpServerOnWire[],
