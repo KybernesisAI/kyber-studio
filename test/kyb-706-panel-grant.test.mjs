@@ -176,6 +176,56 @@ test("KYB-706 AC4: ticking the box in the edit form and saving stores mcp:<id> =
   assert.equal(relay.grants()[KEY], "always");
 });
 
+test("KYB-706 AC4: the row's box changed while the edit form is open, then Save with the form's box untouched, leaves the row's answer stored", async () => {
+  writeFileSync(relay.permsPath, JSON.stringify({ [KEY]: "always" }), "utf8");
+  await withPanel(async (host) => {
+    await dom.menu(host, NAME, "Edit");
+    assert.equal(boxIn(dom.form(host))?.checked, true, "precondition: the edit form's box is not ticked over always");
+    // The row's own box stays usable while the form is open.
+    await dom.click(rowBox(host));
+    assert.equal(relay.grants()[KEY], "ask", "precondition: unticking the row's box did not store ask");
+    await dom.click(dom.buttonIn(dom.form(host), "Save"));
+    assert.equal(dom.form(host), undefined, "the edit form did not close");
+  });
+  assert.equal(relay.grants()[KEY], "ask", "an untouched form box wrote the grant it opened with back over the row's");
+});
+
+test("KYB-706 AC4: Save on the edit form of a server refused on a card, with the box untouched, leaves never stored", async () => {
+  writeFileSync(relay.permsPath, JSON.stringify({ [KEY]: "never" }), "utf8");
+  await withPanel(async (host) => {
+    await dom.menu(host, NAME, "Edit");
+    assert.equal(boxIn(dom.form(host))?.checked, false, "precondition: the edit form's box is ticked over never");
+    await dom.click(dom.buttonIn(dom.form(host), "Save"));
+    assert.equal(dom.form(host), undefined, "the edit form did not close");
+  });
+  assert.equal(relay.grants()[KEY], "never", "an untouched edit replaced a card's Never");
+});
+
+test("KYB-706: a refused grant on a row that is Off says so on its own line, and the row still says Off", async () => {
+  relay.givenStored([relay.storedServer({ enabled: false })]);
+  await withPanel(async (host) => {
+    const meta = () => dom.text(dom.row(host, NAME)?.querySelector(".pl__meta"));
+    assert.equal(meta(), "Off", "precondition: the row does not say Off");
+    // The server leaves the stored list behind the panel's back, so main
+    // refuses the id as not stored.
+    relay.givenStored([]);
+    await dom.click(rowBox(host));
+    assert.equal(relay.grants()[KEY], undefined, "precondition: the refused set stored something");
+    assert.ok(
+      dom.text(dom.row(host, NAME)).includes("That didn\u2019t work. Please try again."),
+      `the refusal is not said: ${dom.text(dom.row(host, NAME))}`,
+    );
+    assert.equal(meta(), "Off", "the refusal took the row's Off");
+    assert.equal(rowBox(host).checked, false, "the box shows a grant that was refused");
+
+    // Cleared on the next set that succeeds.
+    relay.givenStored([relay.storedServer({ enabled: false })]);
+    await dom.click(rowBox(host));
+    assert.equal(relay.grants()[KEY], "always");
+    assert.ok(!dom.text(dom.row(host, NAME)).includes("didn\u2019t work"), "the refusal is still said after a set succeeded");
+  });
+});
+
 // ---- AC5: one record, and removal clears it -----------------------------------------
 
 test("KYB-706 AC5: a card answered Always allow shows as a ticked box on that server's row", async () => {

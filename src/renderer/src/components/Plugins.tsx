@@ -436,6 +436,13 @@ function McpTab({ agent, query }: { agent: string; query: string }): ReactNode {
    * stored.
    */
   const [grants, setGrants] = useState<ReadonlyMap<string, McpServerGrant["value"]> | null>(null);
+  /**
+   * Servers whose last grant change failed, said on a line of their own under
+   * the box. Not the status slot: that is a precedence chain (KYB-695), so on
+   * a row that is Off the failure never showed, and on a Ready row it replaced
+   * Ready and offered Connect, which reads as the server failing.
+   */
+  const [grantFailed, setGrantFailed] = useState<ReadonlySet<string>>(new Set());
 
   const applyGrants = (reply: McpServerGrantsResult | undefined): void => {
     setGrants(reply?.ok ? new Map(reply.grants.map((g) => [g.id, g.value])) : null);
@@ -626,15 +633,20 @@ function McpTab({ agent, query }: { agent: string; query: string }): ReactNode {
    * stored.
    */
   const setGrant = async (id: string, value: "always" | "ask"): Promise<void> => {
+    const failed = (detail: string): void => {
+      console.error(`[plugins] could not set the agent grant for ${id}: ${detail}`);
+      setGrantFailed((set) => withKey(set, id));
+    };
     try {
       const reply = await window.studio!.setMcpServerGrant({ id, value });
       if (!reply.ok) {
-        rowFailed(localRow(id), "allow", new Error(`refused: ${reply.reason}`));
+        failed(`refused: ${reply.reason}`);
         return;
       }
       applyGrants(reply);
+      setGrantFailed((set) => withoutKey(set, id));
     } catch (error) {
-      rowFailed(localRow(id), "allow", error);
+      failed(error instanceof Error ? error.message : String(error));
     }
   };
 
@@ -893,6 +905,7 @@ function McpTab({ agent, query }: { agent: string; query: string }): ReactNode {
                       />
                       <span>{GRANT_LABEL}</span>
                     </label>
+                    {grantFailed.has(s.id) ? <div className="pl__held">{ROW_FAILED_MESSAGE}</div> : null}
                   </>
                 ) : null}
               </div>
@@ -1355,6 +1368,10 @@ function AddLocalServer({
   // field filled with one would throw on Save, and Edit is how a person would
   // put a bad hand-edit right (KYB-690).
   const [folder, setFolder] = useState(typeof initial?.cwd === "string" ? initial.cwd : "");
+  // What the box was when the form opened, kept: an untouched box sends
+  // nothing. Comparing against the live `allowed` prop instead wrote a stale
+  // grant back, because the row's own box stays usable while the form is open.
+  const [openedWith] = useState(allowed);
   const [allow, setAllow] = useState(allowed === true);
   const [stored, setStored] = useState<StoredEnv[]>(() =>
     Object.entries(initial?.env ?? {}).map(([key, sealed]) => ({ key, sealed, typed: "", shown: false })),
@@ -1557,7 +1574,7 @@ function AddLocalServer({
         ...(cwd ? { cwd } : {}),
         enabled: true,
       },
-      allowed !== null && allow !== (allowed === true) ? allow : undefined,
+      openedWith !== null && allow !== openedWith ? allow : undefined,
     );
   };
 
@@ -1703,7 +1720,7 @@ function AddLocalServer({
           </>
         )}
       </div>
-      {allowed !== null ? (
+      {openedWith !== null ? (
         <label className="pl__grant" style={{ marginBottom: 10 }}>
           <input type="checkbox" checked={allow} onChange={(e) => setAllow(e.target.checked)} />
           <span>{GRANT_LABEL}</span>
