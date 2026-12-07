@@ -284,7 +284,10 @@ export async function relayHarness({ ipc = false } = {}) {
     wake?.();
     localMcp.stopAll();
     globalThis.fetch = realFetch;
-    rmSync(dir, { recursive: true, force: true });
+    // Retried: on Windows a killed fixture keeps a handle in this folder until
+    // its process has actually exited, which is after stopAll returns, and the
+    // first rmSync fails with EPERM. Node retries EPERM and EBUSY here.
+    rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
   });
 
   /** A registered handler called as `ipcMain` calls it. Only with `ipc: true`. */
