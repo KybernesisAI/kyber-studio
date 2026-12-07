@@ -896,6 +896,13 @@ input, textarea { font: inherit; color: inherit; }
      list and pushes the action button out of alignment. */
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
+/* A standalone message rather than a grid row: nothing sits beside it to fall
+   out of line, so it wraps. The damaged-config sentence ends by saying the rest
+   of the file is checked once this problem is fixed, and one clipped line hid
+   exactly that ending (KYB-704). Placed after `.pl__desc`, so it wins. */
+.pl__desc--wrap {
+  white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: anywhere;
+}
 .pl__added {
   display: flex; align-items: center; gap: 5px; flex: none;
   color: var(--accent-deep); font-size: var(--fs-sm);

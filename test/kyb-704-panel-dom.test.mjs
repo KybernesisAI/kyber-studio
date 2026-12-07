@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { basename, dirname } from "node:path";
 import { mainProcess, pinPlatform } from "./helpers/mcp-main.mjs";
 import { contextBridgeCopy } from "./helpers/context-bridge.mjs";
@@ -129,3 +130,54 @@ for (const [problem, over, values] of DISTINCTIVE) {
     assert.deepEqual(found, [], `the sentence carries ${found.join(", ")}: ${screen.sentence}`);
   });
 }
+
+// ---- AC4: the sentence can be read to its end --------------------------------
+
+/**
+ * The app's real stylesheet, in the test's document, so `getComputedStyle`
+ * gives what the window would apply. jsdom cascades it: `.pl__desc` alone
+ * computes to `nowrap` with an ellipsis, which is what clipped the sentence's
+ * ending in the UAT (B3, 2 December) at about 128 characters.
+ */
+const sheet = document.createElement("style");
+sheet.textContent = readFileSync(new URL("../src/renderer/src/styles.css", import.meta.url), "utf8");
+document.head.appendChild(sheet);
+
+/** How the window lays out an element: whether it may wrap, and whether its overflow is clipped. */
+function layoutOf(element) {
+  const style = window.getComputedStyle(element);
+  return { whiteSpace: style.whiteSpace, overflow: style.overflow, textOverflow: style.textOverflow };
+}
+
+test("KYB-704 AC4: the damaged-config sentence wraps rather than being cut to one line with an ellipsis", async () => {
+  main.givenStored([first(), second({ args: 42 })]);
+  const mounted = await dom.mount(joinedApi());
+  try {
+    const block = unreadableBlock(mounted.host);
+    assert.ok(block, "the damaged-config screen is not shown");
+    const sentence = block.querySelector(".pl__desc");
+    assert.ok(dom.text(sentence).endsWith(ENDING), `precondition: not the sentence: ${dom.text(sentence)}`);
+    const layout = layoutOf(sentence);
+    assert.notEqual(layout.whiteSpace, "nowrap", `the sentence is held to one line: ${JSON.stringify(layout)}`);
+    assert.notEqual(layout.textOverflow, "ellipsis", `the sentence's overflow is cut with an ellipsis: ${JSON.stringify(layout)}`);
+    assert.notEqual(layout.overflow, "hidden", `the sentence's overflow is hidden: ${JSON.stringify(layout)}`);
+  } finally {
+    await mounted.unmount();
+  }
+});
+
+test("KYB-704 AC4: a server row's description stays on one line, as the grid needs", async () => {
+  main.givenStored([first(), second()]);
+  const mounted = await dom.mount(joinedApi());
+  try {
+    const rows = [...mounted.host.querySelectorAll(".pl__row")];
+    assert.equal(rows.length, 2, "precondition: the two servers are not listed");
+    for (const row of rows) {
+      const layout = layoutOf(row.querySelector(".pl__desc"));
+      assert.equal(layout.whiteSpace, "nowrap", `a row's description may wrap: ${JSON.stringify(layout)}`);
+      assert.equal(layout.textOverflow, "ellipsis", `a row's description is not cut with an ellipsis: ${JSON.stringify(layout)}`);
+    }
+  } finally {
+    await mounted.unmount();
+  }
+});

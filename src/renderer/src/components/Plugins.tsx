@@ -778,7 +778,7 @@ function McpTab({ agent, query }: { agent: string; query: string }): ReactNode {
               reason (KYB-700, KYB-704), so the entry can be found and fixed.
               Named with the field, never a key or a value. */}
           {view.server ? (
-            <div className="pl__desc" style={{ marginTop: 6 }}>{unreadableServerSentence(view.server)}</div>
+            <div className="pl__desc pl__desc--wrap" style={{ marginTop: 6 }}>{unreadableServerSentence(view.server)}</div>
           ) : null}
           <div className="pl__desc" style={{ marginTop: 6 }}>{view.path}</div>
           <div className="ask__options" style={{ marginTop: 10 }}>
