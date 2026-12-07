@@ -28,10 +28,20 @@ import { join } from "node:path";
  *    hands it a request, so nothing spins.
  *
  * The local server is real: `process.execPath` running a fixture script that
- * writes a marker file the moment it starts, holding its arguments, its working
- * folder and one env value. So "did it start" is read off the disk, not
- * inferred. `process.execPath` and not `node`, because Studio runs the line
- * through `$SHELL -lc` and a login shell need not have `node` on its PATH.
+ * writes a marker file once it is running, holding its arguments, its working
+ * folder and one env value. `process.execPath` and not `node`, because Studio
+ * runs the line through `$SHELL -lc` and a login shell need not have `node` on
+ * its PATH.
+ *
+ * "Did it start" is NOT answered by the marker. A freshly spawned node takes
+ * tens of milliseconds to write it, and a card or a reply arrives well before
+ * that, so a server started behind the consent decision left the marker
+ * absent at every assertion (review round 1 of KYB-706: two such mutants left
+ * every test green). `ensure()` in `localMcp.ts` spawns synchronously and
+ * records the process in `running` in the same tick, so `notStarted` reads
+ * `serverStatus(id).running`, which is true the moment a spawn has happened.
+ * The marker stays as the positive control, where the server should start,
+ * and as proof of what it was started with.
  *
  * Call it once per file, before anything imports a main-process module, and
  * import anything that must see the mocks dynamically afterwards.
@@ -247,8 +257,16 @@ export async function relayHarness({ ipc = false } = {}) {
     ]);
   };
 
+  /** The fixture wrote its marker: it ran. Only meaningful once something has waited on it. */
   const started = () => existsSync(marker);
   const startedWith = () => JSON.parse(readFileSync(marker, "utf8"));
+  /** Studio holds a process for this server: true from the moment of the spawn. */
+  const running = (id = SERVER_ID) => localMcp.serverStatus(id).running;
+  /** No process was spawned for this server, and none has written its marker. */
+  const notStarted = (what, id = SERVER_ID) => {
+    assert.equal(running(id), false, `${what}: Studio holds a running process for ${id}`);
+    assert.equal(started(), false, `${what}: the fixture wrote its marker`);
+  };
 
   /** Between tests: no server left running, no marker, no grant, the window open. */
   const reset = () => {
@@ -294,6 +312,8 @@ export async function relayHarness({ ipc = false } = {}) {
     request,
     started,
     startedWith,
+    running,
+    notStarted,
     useWindow,
     reset,
     rawInvoke,

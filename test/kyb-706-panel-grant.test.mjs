@@ -116,7 +116,7 @@ test("KYB-706 AC3: unticking the box returns the server to Ask, and the next too
   const pending = relay.request("local-mcp", { server: relay.SERVER_ID, method: "tools/list" });
   const first = await pending.first;
   assert.ok(first.card, `back at Ask, tools/list was served without a card: ${JSON.stringify(first.response)}`);
-  assert.equal(relay.started(), false, "the server started before the card was answered");
+  relay.notStarted("the server started before the card was answered");
   relay.localExec.answerAsk(first.card.id, false, false);
   assert.deepEqual(await pending.response, { id: pending.id, denied: true });
 });

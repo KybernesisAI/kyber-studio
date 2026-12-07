@@ -36,10 +36,11 @@ test("KYB-706 AC1: tools/list on an enabled server with no grant sends a card, a
   const card = await expectCard(pending, "tools/list");
   assert.equal(card.action, "local-mcp");
   assert.equal(card.detail, "KYB 706 fixture", "the card does not name the server");
-  assert.equal(relay.started(), false, "the server started before the card was answered");
+  relay.notStarted("the server started before the card was answered");
 
   // Allow once: served, and only now does the server start. This is also the
-  // marker's positive control: it proves the marker would have been there.
+  // positive control for both checks: the process is held, and the marker is
+  // there once the reply has come back through it.
   relay.localExec.answerAsk(card.id, true, false);
   const response = await pending.response;
   assert.deepEqual(
@@ -47,6 +48,7 @@ test("KYB-706 AC1: tools/list on an enabled server with no grant sends a card, a
     ["echo"],
     `allowed once, tools/list was not served: ${JSON.stringify(response)}`,
   );
+  assert.equal(relay.running(), true, "allowed, Studio holds no process for the server");
   assert.equal(relay.started(), true, "allowed, the server did not start");
   assert.equal(relay.grants()[`mcp:${relay.SERVER_ID}`], undefined, "Allow once was remembered");
 });
@@ -58,12 +60,12 @@ test("KYB-706 AC1: tools/call on an enabled server with no grant sends a card, a
     params: { name: "echo", arguments: {} },
   });
   const card = await expectCard(pending, "tools/call");
-  assert.equal(relay.started(), false, "the server started before the card was answered");
+  relay.notStarted("the server started before the card was answered");
 
   relay.localExec.answerAsk(card.id, false, false);
   const response = await pending.response;
   assert.deepEqual(response, { id: pending.id, denied: true });
-  assert.equal(relay.started(), false, "refused, the server started anyway");
+  relay.notStarted("refused, the server started anyway");
 });
 
 // ---- no window to ask in: refused, and nothing starts -------------------------------
@@ -81,7 +83,7 @@ for (const windowState of ["none", "destroyed"]) {
       const response = await pending.response;
       assert.deepEqual(response, { id: pending.id, denied: true }, `${method} was not denied: ${JSON.stringify(response)}`);
       assert.equal(relay.cards.length, cardsBefore, "a card was sent to a window that is not there");
-      assert.equal(relay.started(), false, "the server started with nobody there to allow it");
+      relay.notStarted("the server started with nobody there to allow it");
     });
   }
 }
@@ -122,7 +124,7 @@ test("KYB-706 AC1: servers/list is answered with no card, and the server does no
     result: { servers: [{ id: relay.SERVER_ID, name: "KYB 706 fixture" }] },
   });
   assert.equal(relay.cards.length, cardsBefore, "servers/list raised a card");
-  assert.equal(relay.started(), false, "listing which servers exist started one");
+  relay.notStarted("listing which servers exist started one");
 });
 
 // ---- the grant the card writes is the one that is honoured ---------------------------
