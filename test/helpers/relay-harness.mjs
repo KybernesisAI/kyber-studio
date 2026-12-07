@@ -1,6 +1,6 @@
 import { after, mock } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -74,7 +74,9 @@ rl.on("line", (line) => {
 `;
 
 export async function relayHarness({ ipc = false } = {}) {
-  const dir = mkdtempSync(join(tmpdir(), "kyb-706-"));
+  // Resolved: on macOS the temp folder is under /var, a link to /private/var,
+  // and a server started there reports the resolved path as its working folder.
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "kyb-706-")));
   const handlers = new Map();
 
   const safeStorage = {
