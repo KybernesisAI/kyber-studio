@@ -268,17 +268,44 @@ export function panelAfterSave(
 }
 
 /**
- * The sentence the unreadable state adds when one server's env is why the file
- * cannot be read (KYB-700). It names the server by its name, its id and its
- * place in the list, counted from 1, so the person can find the entry in
- * `local-mcp.json`. It never names the key or the value: the server is the
- * whole of what it knows.
+ * The sentence the unreadable state adds when one server is why the file
+ * cannot be read: its env (KYB-700) or a field of the wrong type (KYB-704). It
+ * names the server by its name, its id and its place in the list, counted from
+ * 1, and the field, so the person can find the entry in `local-mcp.json`. It
+ * never names a key or a value: the server and the field are the whole of what
+ * it knows.
+ *
+ * The loader names only the first problem it finds, so every sentence ends by
+ * saying the rest of the file is checked once this one is fixed. Another field,
+ * or another server, may be wrong too, and one fix need not be the whole fix.
  */
 export function unreadableServerSentence(server: UnreadableServer): string {
   const which = `The server “${server.name}” (id “${server.id}”, number ${server.index + 1} in the list)`;
-  return server.problem === "env"
-    ? `${which} has an environment that isn’t written as names with their values, like { "NAME": "value" }.`
-    : `${which} has an environment value that isn’t text, a number or true/false.`;
+  return `${which} ${unreadableServerProblem(server.problem)} Once that is fixed, Studio will check the rest of the file.`;
+}
+
+/** What is wrong with the server, as the end of a sentence about it. Exhaustive: a new problem is a type error here. */
+function unreadableServerProblem(problem: UnreadableServer["problem"]): string {
+  switch (problem) {
+    case "env":
+      return `has an environment that isn’t written as names with their values, like { "NAME": "value" }.`;
+    case "env-value":
+      return "has an environment value that isn’t text, a number or true/false.";
+    case "name":
+      return "has a “name” that is missing or isn’t text.";
+    case "command":
+      return "has a “command” that is missing, blank or isn’t text.";
+    case "args":
+      return "has “args” that are missing, aren’t a list, or hold something that isn’t text.";
+    case "cwd":
+      return "has a “cwd” (working folder) that is empty or isn’t text.";
+    case "enabled":
+      return "has an “enabled” setting that isn’t true or false.";
+    default: {
+      const unhandled: never = problem;
+      return unhandled;
+    }
+  }
 }
 
 /** Fold a REJECTED `saveMcpServers()` — a disk fault, a permission error. */
