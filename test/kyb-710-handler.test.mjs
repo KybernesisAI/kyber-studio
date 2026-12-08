@@ -154,6 +154,38 @@ test("KYB-710: row always, a server with no grant still sends a card and is not 
   neitherStarted("refused");
 });
 
+// ---- AC1: Never holds against a card answered after it ---------------------------------
+
+for (const remember of [false, true]) {
+  test(`KYB-710 AC1: a card open when the row is set to Never is refused when answered ${remember ? "Always allow" : "Allow once"}, and the server is not started`, async () => {
+    givenPerms({ "local-mcp": "ask" });
+    const pending = relay.request("local-mcp", CALLS["tools/list"](A));
+    const shown = await card(pending, "tools/list with no grant");
+    neitherStarted("before the card was answered");
+    // The person sets the row to Never while the card is still open.
+    givenPerms({ "local-mcp": "never" });
+    relay.localExec.answerAsk(shown.id, true, remember);
+    assert.deepEqual(await pending.response, { id: pending.id, denied: true }, "an answer given after Never was served");
+    neitherStarted("an allow answered after Never");
+    assert.equal(relay.grants()["local-mcp"], "never", "the answer moved the row");
+    // The remembered answer is about its server and is kept, as Never keeps every grant.
+    assert.equal(relay.grants()[`mcp:${A}`], remember ? "always" : undefined);
+  });
+}
+
+test("KYB-710 AC1: authorize() called directly refuses a granted server under Never, with no card", async () => {
+  givenPerms({ "local-mcp": "never", [`mcp:${A}`]: "always" });
+  const cardsBefore = relay.cards.length;
+  const allowed = await relay.localExec.authorize(null, {
+    id: "kyb710-direct",
+    agent: "agent-kyb-710",
+    action: "local-mcp",
+    payload: CALLS["tools/list"](A),
+  });
+  assert.equal(allowed, false, "authorize() allowed a granted server under Never");
+  assert.equal(relay.cards.length, cardsBefore, "authorize() sent a card");
+});
+
 // ---- AC7: a card's answer stays with its server ---------------------------------------
 
 test("KYB-710 AC7: row ask, Always allow on server A's card writes mcp:A only; the row stays ask and server B still sends a card", async () => {

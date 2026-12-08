@@ -269,6 +269,11 @@ export async function authorize(
       else setPermission(request.action, value);
     });
   }
+  // KYB-710. A card can wait two minutes, and the row may be set to Never while
+  // it does. Never refuses every local service, so it holds against an answer
+  // given after it, too. The remembered answer above is about its server and is
+  // kept, as Never keeps every server's grant.
+  if (refusedByLocalServicesRow(request.action)) return false;
   return decision.allow;
 }
 
