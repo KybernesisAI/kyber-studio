@@ -379,19 +379,24 @@ export async function loadMcpPanel(
  * "quarantine"` is the ONLY way out of a damaged config the user has, and a
  * version of this that forgot to pass it would leave the recovery button
  * pressing itself against a refusal for ever. A test drives that argument.
+ *
+ * Answers whether the main process stored the list, so a step that must
+ * follow a save (the agent grant given in the add form, KYB-706) is only taken
+ * once it has: the save clears the grant of an id that arrives new.
  */
 export async function saveMcpPanel(
   api: McpPanelApi | undefined,
   apply: ApplyMcpPanel,
   servers: LocalMcpServer[],
   options?: SaveMcpServersOptions,
-): Promise<void> {
+): Promise<boolean> {
   try {
     // Each `env` goes as pairs and the reply comes back decoded, both inside
     // the `try`, so a reply that does not decode, or a save the main process
     // refused as malformed, is the could-not-save message, folded once.
     const answer = replyFromWire(await api?.saveMcpServers(serversToWire(servers), options));
     apply((previous) => panelAfterSave(previous, answer));
+    return answer?.ok === true;
   } catch (error) {
     // Every caller in the panel is `void save(...)`, so without this a rejected
     // write vanished into an unhandled promise and the row simply did not
@@ -401,6 +406,7 @@ export async function saveMcpPanel(
     // main's); the screen gets the plain sentence. KYB-641.
     console.error(`[plugins] could not save the servers: ${message(error)}`);
     apply((previous) => panelAfterSaveFailure(previous, error));
+    return false;
   }
 }
 

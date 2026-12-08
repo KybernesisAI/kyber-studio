@@ -2,6 +2,7 @@ import { BrowserWindow, Notification, ipcMain, safeStorage, shell, type WebConte
 import type { Attachment } from "../shared/ipc";
 import type {
   CredentialStoreAnswer,
+  McpServerGrantsResult,
   McpServersResult,
   RevealMcpEnvResult,
   SaveMcpServersOptions,
@@ -39,7 +40,9 @@ import {
   answerAsk,
   clearServerPermissions,
   readPermissions,
+  serverPermission,
   setPermission,
+  setServerPermission,
 } from "./localExec";
 import {
   type DeviceStart,
@@ -164,6 +167,58 @@ export function saveMcpServersResult(
     if (!(error instanceof ConfigUnreadableError)) throw error;
     return unreadableResult(error);
   }
+}
+
+/**
+ * The agent grant of every stored server, for the panel's “Allow agents to
+ * start and use this server” box (KYB-706). The same `mcp:<id>` record a
+ * card's Always allow or Never writes, read through `serverPermission`.
+ *
+ * Pairs, not a map keyed by id: an id is whatever the hand-editable file says,
+ * and the context bridge drops an own `__proto__` key from any object (KYB-700).
+ * Refused while the config cannot be read, so the panel shows no box over a
+ * list it cannot show either.
+ */
+export function mcpServerGrantsResult(): McpServerGrantsResult {
+  let ids: string[];
+  try {
+    ids = [...new Set(listServers().map((s) => s.id))];
+  } catch (error) {
+    if (!(error instanceof ConfigUnreadableError)) throw error;
+    return { ok: false, reason: "unreadable" };
+  }
+  return { ok: true, grants: ids.map((id) => ({ id, value: serverPermission(id) })) };
+}
+
+/**
+ * Set one stored server's agent grant from the panel (KYB-706).
+ *
+ * The one route to `mcp:<id>` that does not run through a card, so it checks
+ * what it is given here, in main, and does not trust the renderer: the id must
+ * be a server in the stored list, and the value exactly `always` or `ask`.
+ * Anything else is refused before the grants file is read, and it is left as
+ * it was. `never` is not offered: that is a card's answer, and a box that could
+ * write it would hide a refusal behind an unticked box that reads as Ask.
+ * `studio:setLocalPermission` passes its input through unchecked, and is not
+ * the model for this one.
+ *
+ * Written through `setServerPermission`, so it is the record a card writes and
+ * the one `authorize()` reads, and a save that removes the server clears it.
+ */
+export function setMcpServerGrantResult(input: unknown): McpServerGrantsResult {
+  const { id, value } = (input ?? {}) as { id?: unknown; value?: unknown };
+  if (value !== "always" && value !== "ask") return { ok: false, reason: "bad-value" };
+  if (typeof id !== "string" || !id) return { ok: false, reason: "unknown-server" };
+  let stored: boolean;
+  try {
+    stored = listServers().some((s) => s.id === id);
+  } catch (error) {
+    if (!(error instanceof ConfigUnreadableError)) throw error;
+    return { ok: false, reason: "unreadable" };
+  }
+  if (!stored) return { ok: false, reason: "unknown-server" };
+  setServerPermission(id, value);
+  return mcpServerGrantsResult();
 }
 
 /** One stored env value for the edit form's eye; see `revealEnvValue`. */
@@ -322,6 +377,8 @@ export function registerIpc(): void {
   ipcMain.handle("studio:mcpServers", () => replyToWire(mcpServersResult()));
   ipcMain.handle("studio:credentialStoreAvailable", () => credentialStoreAvailableResult());
   ipcMain.handle("studio:revealMcpEnv", (_e, id: string, key: string) => revealMcpEnvResult(id, key));
+  ipcMain.handle("studio:mcpServerGrants", () => mcpServerGrantsResult());
+  ipcMain.handle("studio:setMcpServerGrant", (_e, input: unknown) => setMcpServerGrantResult(input));
   ipcMain.handle(
     "studio:saveMcpServers",
     // Decoded before anything else runs: a malformed list, an `env` that is

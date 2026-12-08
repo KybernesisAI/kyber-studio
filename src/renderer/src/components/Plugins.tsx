@@ -1,5 +1,11 @@
 import { type ReactNode, useEffect, useRef, useState } from "react";
-import type { CredentialStoreAnswer, LocalMcpServer, SaveMcpServersOptions } from "@shared/ipc";
+import type {
+  CredentialStoreAnswer,
+  LocalMcpServer,
+  McpServerGrant,
+  McpServerGrantsResult,
+  SaveMcpServersOptions,
+} from "@shared/ipc";
 import { useStore } from "@/lib/store";
 import { looksSealed } from "@shared/sealed";
 import {
@@ -29,6 +35,9 @@ const ROW_FAILED_MESSAGE = "That didn’t work. Please try again.";
  */
 const remoteRow = (slug: string): string => `remote:${slug}`;
 const localRow = (id: string): string => `local:${id}`;
+
+/** The words on the agent grant's box, on a row and in the add and edit form (KYB-706). */
+const GRANT_LABEL = "Allow agents to start and use this server";
 
 /** A set with `key` added, or taken out, for a state update. */
 function withKey(set: ReadonlySet<string>, key: string): ReadonlySet<string> {
@@ -419,6 +428,33 @@ function McpTab({ agent, query }: { agent: string; query: string }): ReactNode {
   const [result, setResult] = useState<
     Record<string, { ok: boolean; tools?: string[]; error?: string; signInUrl?: string }>
   >({});
+  /**
+   * Each stored server's agent grant, the `mcp:<id>` record a card's Always
+   * allow or Never writes (KYB-706). `null` while it is not known: not read
+   * yet, refused over a damaged config, or a bridge without the call. No box
+   * is shown then, rather than an unticked one that reads as Ask whatever is
+   * stored.
+   */
+  const [grants, setGrants] = useState<ReadonlyMap<string, McpServerGrant["value"]> | null>(null);
+  /**
+   * Servers whose last grant change failed, said on a line of their own under
+   * the box. Not the status slot: that is a precedence chain (KYB-695), so on
+   * a row that is Off the failure never showed, and on a Ready row it replaced
+   * Ready and offered Connect, which reads as the server failing.
+   */
+  const [grantFailed, setGrantFailed] = useState<ReadonlySet<string>>(new Set());
+
+  const applyGrants = (reply: McpServerGrantsResult | undefined): void => {
+    setGrants(reply?.ok ? new Map(reply.grants.map((g) => [g.id, g.value])) : null);
+  };
+  const loadGrants = async (): Promise<void> => {
+    try {
+      applyGrants(await window.studio?.mcpServerGrants?.());
+    } catch (error) {
+      console.error(`[plugins] could not read the agent grants: ${error instanceof Error ? error.message : String(error)}`);
+      setGrants(null);
+    }
+  };
 
   const refresh = async (): Promise<void> => {
     // No branch here, and putting one back is exactly what round 6 did:
@@ -432,6 +468,7 @@ function McpTab({ agent, query }: { agent: string; query: string }): ReactNode {
     // one is what left `local` null on a damaged config, and null is what
     // renders `Loading…` for ever.
     await loadMcpPanel(window.studio, setPanel);
+    await loadGrants();
     const cards = await window.studio?.connectors(agent);
     setRemote(
       (cards?.connectors ?? [])
@@ -581,8 +618,36 @@ function McpTab({ agent, query }: { agent: string; query: string }): ReactNode {
   const save = async (
     next: LocalMcpServer[],
     options?: SaveMcpServersOptions,
-  ): Promise<void> => {
-    await saveMcpPanel(window.studio, setPanel, next, options);
+  ): Promise<boolean> => {
+    const saved = await saveMcpPanel(window.studio, setPanel, next, options);
+    // A save forgets the grant of a server it removes and of an id that
+    // arrives new (KYB-591), so the boxes are read again after every one.
+    await loadGrants();
+    return saved;
+  };
+
+  /**
+   * Tick or untick a server's box (KYB-706): `always`, or back to Ask so the
+   * next request raises a card. The main process checks the id and the value;
+   * a refusal or a failed call is said on the row, and the box keeps what is
+   * stored.
+   */
+  const setGrant = async (id: string, value: "always" | "ask"): Promise<void> => {
+    const failed = (detail: string): void => {
+      console.error(`[plugins] could not set the agent grant for ${id}: ${detail}`);
+      setGrantFailed((set) => withKey(set, id));
+    };
+    try {
+      const reply = await window.studio!.setMcpServerGrant({ id, value });
+      if (!reply.ok) {
+        failed(`refused: ${reply.reason}`);
+        return;
+      }
+      applyGrants(reply);
+      setGrantFailed((set) => withoutKey(set, id));
+    } catch (error) {
+      failed(error instanceof Error ? error.message : String(error));
+    }
   };
 
   return (
@@ -823,6 +888,26 @@ function McpTab({ agent, query }: { agent: string; query: string }): ReactNode {
                     Kept until Studio restarts, not saved: {heldKeys[s.id]!.join(", ")}
                   </div>
                 ) : null}
+                {/* The agent grant (KYB-706): one record for starting the
+                    server and calling its tools, because listing its tools
+                    starts it with its secrets opened. A card's Never is said,
+                    and ticking replaces it. */}
+                {grants ? (
+                  <>
+                    {grants.get(s.id) === "never" ? (
+                      <div className="pl__held">Agents were refused on a card.</div>
+                    ) : null}
+                    <label className="pl__grant">
+                      <input
+                        type="checkbox"
+                        checked={grants.get(s.id) === "always"}
+                        onChange={(e) => void setGrant(s.id, e.target.checked ? "always" : "ask")}
+                      />
+                      <span>{GRANT_LABEL}</span>
+                    </label>
+                    {grantFailed.has(s.id) ? <div className="pl__held">{ROW_FAILED_MESSAGE}</div> : null}
+                  </>
+                ) : null}
               </div>
 
               {/* One primary action, decided by state: sign in, or confirm it
@@ -952,9 +1037,11 @@ function McpTab({ agent, query }: { agent: string; query: string }): ReactNode {
           initial={editingLocal?.server}
           takenIds={servers.map((s) => s.id)}
           otherNames={otherServers(servers, editingLocal).map((s) => s.name)}
-          onAdd={async (server) => {
+          allowed={grants ? editingLocal !== null && grants.get(editingLocal.server.id) === "always" : null}
+          onAdd={async (server, allow) => {
+            let saved: boolean;
             if (editingLocal) {
-              await save(applyEdit(servers, editingLocal, server));
+              saved = await save(applyEdit(servers, editingLocal, server));
               // The save stopped the server if it was running, so its last
               // answer no longer describes it: offer Connect, not an old Ready.
               setResult((r) => {
@@ -962,8 +1049,14 @@ function McpTab({ agent, query }: { agent: string; query: string }): ReactNode {
                 return rest;
               });
             } else {
-              await save([...servers, server]);
+              saved = await save([...servers, server]);
             }
+            // After the save and only once it has stored the server, never
+            // before: the save forgets the grant of an id that arrives new
+            // (KYB-591), so a grant written first was wiped by the save that
+            // created the server, and the main process refuses an id that is
+            // not stored yet anyway.
+            if (saved && allow !== undefined) await setGrant(server.id, allow ? "always" : "ask");
             setEditingLocal(null);
             setMode("none");
           }}
@@ -1248,6 +1341,7 @@ function AddLocalServer({
   initial,
   takenIds,
   otherNames,
+  allowed,
   onAdd,
   onCancel,
 }: {
@@ -1255,7 +1349,14 @@ function AddLocalServer({
   takenIds: readonly string[];
   /** The names of every stored server but the one being edited (KYB-701). */
   otherNames: readonly string[];
-  onAdd(server: LocalMcpServer): Promise<void>;
+  /**
+   * Whether agents may start and use this server without a card (KYB-706):
+   * the box starts ticked when it is `always`. `null` when the grants are not
+   * known, and then no box is shown.
+   */
+  allowed: boolean | null;
+  /** `allow` is the box when the person changed it, and `undefined` when not, so an untouched Never stays. */
+  onAdd(server: LocalMcpServer, allow?: boolean): Promise<void>;
   onCancel(): void;
 }): ReactNode {
   const initialLine = initial ? [initial.command, ...initial.args].join(" ") : "";
@@ -1267,6 +1368,11 @@ function AddLocalServer({
   // field filled with one would throw on Save, and Edit is how a person would
   // put a bad hand-edit right (KYB-690).
   const [folder, setFolder] = useState(typeof initial?.cwd === "string" ? initial.cwd : "");
+  // What the box was when the form opened, kept: an untouched box sends
+  // nothing. Comparing against the live `allowed` prop instead wrote a stale
+  // grant back, because the row's own box stays usable while the form is open.
+  const [openedWith] = useState(allowed);
+  const [allow, setAllow] = useState(allowed === true);
   const [stored, setStored] = useState<StoredEnv[]>(() =>
     Object.entries(initial?.env ?? {}).map(([key, sealed]) => ({ key, sealed, typed: "", shown: false })),
   );
@@ -1458,15 +1564,18 @@ function AddLocalServer({
     // An edit sends only what the form shows; the panel lays it over the stored
     // entry as it is at save time (`applyEdit`), which keeps `enabled` and the
     // rest.
-    await onAdd({
-      id: initial ? initial.id : freeId(idFromName(name), takenIds),
-      name: name.trim(),
-      command: bin!,
-      args,
-      ...(Object.keys(environment).length ? { env: environment } : {}),
-      ...(cwd ? { cwd } : {}),
-      enabled: true,
-    });
+    await onAdd(
+      {
+        id: initial ? initial.id : freeId(idFromName(name), takenIds),
+        name: name.trim(),
+        command: bin!,
+        args,
+        ...(Object.keys(environment).length ? { env: environment } : {}),
+        ...(cwd ? { cwd } : {}),
+        enabled: true,
+      },
+      openedWith !== null && allow !== openedWith ? allow : undefined,
+    );
   };
 
   return (
@@ -1611,6 +1720,12 @@ function AddLocalServer({
           </>
         )}
       </div>
+      {openedWith !== null ? (
+        <label className="pl__grant" style={{ marginBottom: 10 }}>
+          <input type="checkbox" checked={allow} onChange={(e) => setAllow(e.target.checked)} />
+          <span>{GRANT_LABEL}</span>
+        </label>
+      ) : null}
       <div className="ask__options">
         <button className="btn btn--primary" onClick={() => void submit()}>
           {initial ? "Save" : "Add"}
