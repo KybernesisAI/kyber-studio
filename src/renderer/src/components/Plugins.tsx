@@ -2,6 +2,7 @@ import { type ReactNode, useEffect, useRef, useState } from "react";
 import type {
   CredentialStoreAnswer,
   LocalMcpServer,
+  LocalPermission,
   McpServerGrant,
   McpServerGrantsResult,
   SaveMcpServersOptions,
@@ -36,8 +37,31 @@ const ROW_FAILED_MESSAGE = "That didn’t work. Please try again.";
 const remoteRow = (slug: string): string => `remote:${slug}`;
 const localRow = (id: string): string => `local:${id}`;
 
-/** The words on the agent grant's box, on a row and in the add and edit form (KYB-706). */
-const GRANT_LABEL = "Allow agents to start and use this server";
+/**
+ * The name of the agent grant's dropdown, on a row and in the add and edit
+ * form: Ask, Always or Never, the `mcp:<id>` record (KYB-706, KYB-711).
+ */
+const GRANT_LABEL = "Agents may use this server";
+
+/** The choices in the grant's dropdown, in the order the Settings rows use. */
+const GRANT_CHOICES: readonly { value: LocalPermission; label: string }[] = [
+  { value: "ask", label: "Ask" },
+  { value: "always", label: "Always" },
+  { value: "never", label: "Never" },
+];
+
+/**
+ * Said on each row and in the form while "Use local services" in Settings is
+ * Never (KYB-711). Every local MCP request is refused then, before any
+ * server's grant is read, so the dropdown is disabled: a value chosen there
+ * could not take effect.
+ */
+const SERVICES_NEVER_NOTE = "Use local services is set to Never in Settings, so agents can't use this server.";
+
+/** A value the grant's dropdown offers, or `null` for anything else. */
+function grantChoice(value: string): LocalPermission | null {
+  return GRANT_CHOICES.find((c) => c.value === value)?.value ?? null;
+}
 
 /** A set with `key` added, or taken out, for a state update. */
 function withKey(set: ReadonlySet<string>, key: string): ReadonlySet<string> {
@@ -431,18 +455,24 @@ function McpTab({ agent, query }: { agent: string; query: string }): ReactNode {
   /**
    * Each stored server's agent grant, the `mcp:<id>` record a card's Always
    * allow or Never writes (KYB-706). `null` while it is not known: not read
-   * yet, refused over a damaged config, or a bridge without the call. No box
-   * is shown then, rather than an unticked one that reads as Ask whatever is
-   * stored.
+   * yet, refused over a damaged config, or a bridge without the call. No
+   * dropdown is shown then, rather than one reading Ask whatever is stored.
    */
   const [grants, setGrants] = useState<ReadonlyMap<string, McpServerGrant["value"]> | null>(null);
   /**
    * Servers whose last grant change failed, said on a line of their own under
-   * the box. Not the status slot: that is a precedence chain (KYB-695), so on
+   * the dropdown. Not the status slot: that is a precedence chain (KYB-695), so on
    * a row that is Off the failure never showed, and on a Ready row it replaced
    * Ready and offered Connect, which reads as the server failing.
    */
   const [grantFailed, setGrantFailed] = useState<ReadonlySet<string>>(new Set());
+  /**
+   * Whether "Use local services" in Settings is Never (KYB-711), read with the
+   * grants. `false` when it cannot be read: a bridge without the call or a
+   * failed one leaves the rows as they are, and main enforces the row
+   * whatever this says.
+   */
+  const [servicesNever, setServicesNever] = useState(false);
 
   const applyGrants = (reply: McpServerGrantsResult | undefined): void => {
     setGrants(reply?.ok ? new Map(reply.grants.map((g) => [g.id, g.value])) : null);
@@ -453,6 +483,15 @@ function McpTab({ agent, query }: { agent: string; query: string }): ReactNode {
     } catch (error) {
       console.error(`[plugins] could not read the agent grants: ${error instanceof Error ? error.message : String(error)}`);
       setGrants(null);
+    }
+    // The local services row, read each time the grants are: it can change
+    // in Settings while this panel is closed (KYB-711).
+    try {
+      const perms = await window.studio?.localPermissions?.();
+      setServicesNever(perms?.["local-mcp"] === "never");
+    } catch (error) {
+      console.error(`[plugins] could not read the local services row: ${error instanceof Error ? error.message : String(error)}`);
+      setServicesNever(false);
     }
   };
 
@@ -621,18 +660,18 @@ function McpTab({ agent, query }: { agent: string; query: string }): ReactNode {
   ): Promise<boolean> => {
     const saved = await saveMcpPanel(window.studio, setPanel, next, options);
     // A save forgets the grant of a server it removes and of an id that
-    // arrives new (KYB-591), so the boxes are read again after every one.
+    // arrives new (KYB-591), so the grants are read again after every one.
     await loadGrants();
     return saved;
   };
 
   /**
-   * Tick or untick a server's box (KYB-706): `always`, or back to Ask so the
-   * next request raises a card. The main process checks the id and the value;
-   * a refusal or a failed call is said on the row, and the box keeps what is
-   * stored.
+   * Set a server's grant from its dropdown (KYB-706, KYB-711): Always, Never,
+   * or Ask so the next request raises a card. The main process checks the id
+   * and the value; a refusal or a failed call is said on the row, and the
+   * dropdown goes back to what is stored.
    */
-  const setGrant = async (id: string, value: "always" | "ask"): Promise<void> => {
+  const setGrant = async (id: string, value: LocalPermission): Promise<void> => {
     const failed = (detail: string): void => {
       console.error(`[plugins] could not set the agent grant for ${id}: ${detail}`);
       setGrantFailed((set) => withKey(set, id));
@@ -888,23 +927,19 @@ function McpTab({ agent, query }: { agent: string; query: string }): ReactNode {
                     Kept until Studio restarts, not saved: {heldKeys[s.id]!.join(", ")}
                   </div>
                 ) : null}
-                {/* The agent grant (KYB-706): one record for starting the
-                    server and calling its tools, because listing its tools
-                    starts it with its secrets opened. A card's Never is said,
-                    and ticking replaces it. */}
+                {/* The agent grant (KYB-706, KYB-711): one record for starting
+                    the server and calling its tools, because listing its tools
+                    starts it with its secrets opened. The same record a card's
+                    Always allow or Never writes, so a card's Never reads as
+                    Never here. */}
                 {grants ? (
                   <>
-                    {grants.get(s.id) === "never" ? (
-                      <div className="pl__held">Agents were refused on a card.</div>
-                    ) : null}
-                    <label className="pl__grant">
-                      <input
-                        type="checkbox"
-                        checked={grants.get(s.id) === "always"}
-                        onChange={(e) => void setGrant(s.id, e.target.checked ? "always" : "ask")}
-                      />
-                      <span>{GRANT_LABEL}</span>
-                    </label>
+                    {servicesNever ? <div className="pl__held">{SERVICES_NEVER_NOTE}</div> : null}
+                    <GrantDropdown
+                      value={grants.get(s.id) ?? "ask"}
+                      disabled={servicesNever}
+                      onChange={(value) => void setGrant(s.id, value)}
+                    />
                     {grantFailed.has(s.id) ? <div className="pl__held">{ROW_FAILED_MESSAGE}</div> : null}
                   </>
                 ) : null}
@@ -1037,8 +1072,9 @@ function McpTab({ agent, query }: { agent: string; query: string }): ReactNode {
           initial={editingLocal?.server}
           takenIds={servers.map((s) => s.id)}
           otherNames={otherServers(servers, editingLocal).map((s) => s.name)}
-          allowed={grants ? editingLocal !== null && grants.get(editingLocal.server.id) === "always" : null}
-          onAdd={async (server, allow) => {
+          grant={grants ? (editingLocal ? grants.get(editingLocal.server.id) ?? "ask" : "ask") : null}
+          servicesNever={servicesNever}
+          onAdd={async (server, grant) => {
             let saved: boolean;
             if (editingLocal) {
               saved = await save(applyEdit(servers, editingLocal, server));
@@ -1056,7 +1092,7 @@ function McpTab({ agent, query }: { agent: string; query: string }): ReactNode {
             // (KYB-591), so a grant written first was wiped by the save that
             // created the server, and the main process refuses an id that is
             // not stored yet anyway.
-            if (saved && allow !== undefined) await setGrant(server.id, allow ? "always" : "ask");
+            if (saved && grant !== undefined) await setGrant(server.id, grant);
             setEditingLocal(null);
             setMode("none");
           }}
@@ -1332,6 +1368,43 @@ function emptiedFieldNote(removable: boolean, outcome: "stored" | "typed"): stri
 }
 
 /**
+ * The agent grant's dropdown, Ask, Always or Never (KYB-711), on a row and in
+ * the add and edit form. Controlled: it shows `value`, and a choice that is
+ * refused leaves it showing `value`. A value the dropdown does not offer is
+ * never passed on.
+ */
+function GrantDropdown({
+  value,
+  disabled,
+  onChange,
+}: {
+  value: LocalPermission;
+  disabled: boolean;
+  onChange(value: LocalPermission): void;
+}): ReactNode {
+  return (
+    <label className="pl__grant">
+      <span>{GRANT_LABEL}</span>
+      <select
+        aria-label={GRANT_LABEL}
+        value={value}
+        disabled={disabled}
+        onChange={(e) => {
+          const next = grantChoice(e.target.value);
+          if (next) onChange(next);
+        }}
+      >
+        {GRANT_CHOICES.map((c) => (
+          <option key={c.value} value={c.value}>
+            {c.label}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+}
+
+/**
  * The local half: a command this machine runs. Adds one, or with `initial`
  * changes one in place (KYB-591), keeping its id and anything else stored on
  * it that this form does not show. The working folder is shown (KYB-690), and
@@ -1341,7 +1414,8 @@ function AddLocalServer({
   initial,
   takenIds,
   otherNames,
-  allowed,
+  grant,
+  servicesNever,
   onAdd,
   onCancel,
 }: {
@@ -1350,13 +1424,19 @@ function AddLocalServer({
   /** The names of every stored server but the one being edited (KYB-701). */
   otherNames: readonly string[];
   /**
-   * Whether agents may start and use this server without a card (KYB-706):
-   * the box starts ticked when it is `always`. `null` when the grants are not
-   * known, and then no box is shown.
+   * The server's agent grant, which the dropdown starts at (KYB-706, KYB-711):
+   * the stored one when editing, Ask when adding. `null` when the grants are
+   * not known, and then no dropdown is shown.
    */
-  allowed: boolean | null;
-  /** `allow` is the box when the person changed it, and `undefined` when not, so an untouched Never stays. */
-  onAdd(server: LocalMcpServer, allow?: boolean): Promise<void>;
+  grant: LocalPermission | null;
+  /** "Use local services" in Settings is Never: the dropdown is disabled and nothing is sent (KYB-711). */
+  servicesNever: boolean;
+  /**
+   * `grant` is the dropdown when the person changed it, and `undefined` when
+   * not, so an untouched dropdown leaves the stored grant, and Ask on a new
+   * server writes nothing.
+   */
+  onAdd(server: LocalMcpServer, grant?: LocalPermission): Promise<void>;
   onCancel(): void;
 }): ReactNode {
   const initialLine = initial ? [initial.command, ...initial.args].join(" ") : "";
@@ -1368,11 +1448,12 @@ function AddLocalServer({
   // field filled with one would throw on Save, and Edit is how a person would
   // put a bad hand-edit right (KYB-690).
   const [folder, setFolder] = useState(typeof initial?.cwd === "string" ? initial.cwd : "");
-  // What the box was when the form opened, kept: an untouched box sends
-  // nothing. Comparing against the live `allowed` prop instead wrote a stale
-  // grant back, because the row's own box stays usable while the form is open.
-  const [openedWith] = useState(allowed);
-  const [allow, setAllow] = useState(allowed === true);
+  // What the dropdown was when the form opened, kept: an untouched dropdown
+  // sends nothing. Comparing against the live `grant` prop instead wrote a
+  // stale grant back, because the row's own dropdown stays usable while the
+  // form is open.
+  const [openedWith] = useState(grant);
+  const [chosen, setChosen] = useState<LocalPermission>(grant ?? "ask");
   const [stored, setStored] = useState<StoredEnv[]>(() =>
     Object.entries(initial?.env ?? {}).map(([key, sealed]) => ({ key, sealed, typed: "", shown: false })),
   );
@@ -1574,7 +1655,9 @@ function AddLocalServer({
         ...(cwd ? { cwd } : {}),
         enabled: true,
       },
-      openedWith !== null && allow !== openedWith ? allow : undefined,
+      // Nothing while Settings is at Never: the dropdown is disabled then, and
+      // a server added gets no grant (KYB-711).
+      openedWith !== null && !servicesNever && chosen !== openedWith ? chosen : undefined,
     );
   };
 
@@ -1721,10 +1804,10 @@ function AddLocalServer({
         )}
       </div>
       {openedWith !== null ? (
-        <label className="pl__grant" style={{ marginBottom: 10 }}>
-          <input type="checkbox" checked={allow} onChange={(e) => setAllow(e.target.checked)} />
-          <span>{GRANT_LABEL}</span>
-        </label>
+        <div style={{ marginBottom: 10 }}>
+          {servicesNever ? <div className="pl__held">{SERVICES_NEVER_NOTE}</div> : null}
+          <GrantDropdown value={chosen} disabled={servicesNever} onChange={setChosen} />
+        </div>
       ) : null}
       <div className="ask__options">
         <button className="btn btn--primary" onClick={() => void submit()}>
