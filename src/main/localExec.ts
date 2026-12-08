@@ -82,6 +82,28 @@ export function readPermissions(): Record<LocalAction, LocalPermission> {
   return base;
 }
 
+export function isLocalPermission(value: unknown): value is LocalPermission {
+  return value === "always" || value === "ask" || value === "never";
+}
+
+export function isLocalAction(value: unknown): value is LocalAction {
+  return typeof value === "string" && (LOCAL_ACTIONS as readonly string[]).includes(value);
+}
+
+/**
+ * Whether the `local-mcp` row refuses this request outright (KYB-710).
+ *
+ * The row is the setting for the whole category, as every other row is, and
+ * the instance it asks about is the server. Never means no local service is
+ * used, whatever a server's own grant says, and that includes being told which
+ * services exist. Checked before discovery and before any server grant, so a
+ * server added later is refused too. The grants are not touched, and apply
+ * again once the row leaves Never.
+ */
+export function refusedByLocalServicesRow(action: LocalAction): boolean {
+  return action === "local-mcp" && readPermissions()["local-mcp"] === "never";
+}
+
 export function setPermission(action: LocalAction, value: LocalPermission): void {
   const next = { ...readPermissions(), [action]: value };
   // Atomic: this is a read-modify-write over readRaw(), which answers a torn
@@ -119,6 +141,30 @@ export function setServerPermission(serverId: string, value: LocalPermission): v
   writeAtomic(
     permsPath(),
     JSON.stringify({ ...readRaw(), [`mcp:${serverId}`]: value }, null, 2),
+    { mode: 0o600 },
+  );
+}
+
+/**
+ * Set the `local-mcp` row, and with it every stored server (KYB-710).
+ *
+ * Always and Ask act on the servers that exist when they are chosen: each
+ * `mcp:<id>` in `serverIds` is set to the same value. The row's own Always is
+ * never read at request time, so a server added afterwards starts at Ask (the
+ * save that adds it clears any grant for a new id, KYB-591). Never writes the
+ * row only, because it is enforced at request time and leaves the grants to
+ * apply again later.
+ *
+ * One atomic write of the row and the servers together, so the file never holds
+ * the row without its servers or the other way round. Keys for servers not in
+ * `serverIds` are left exactly as they were.
+ */
+export function setLocalServicesPermission(value: LocalPermission, serverIds: readonly string[]): void {
+  const servers: Record<string, LocalPermission> = {};
+  if (value !== "never") for (const id of serverIds) servers[`mcp:${id}`] = value;
+  writeAtomic(
+    permsPath(),
+    JSON.stringify({ ...readRaw(), ...readPermissions(), "local-mcp": value, ...servers }, null, 2),
     { mode: 0o600 },
   );
 }
@@ -176,6 +222,14 @@ export async function authorize(
 ): Promise<boolean> {
   const server =
     request.action === "local-mcp" ? String(request.payload?.server ?? "") : "";
+  // KYB-710. Checked here as well as in the relay handler, so a direct caller
+  // is held to the row too.
+  if (refusedByLocalServicesRow(request.action)) return false;
+  // A local service is decided by its server's grant alone. The row's Always
+  // acted when it was chosen, by writing every server's grant, and is not read
+  // here, so a request naming no server has no setting to read and is refused.
+  // The agent never sends one, and `callServer` could not serve it.
+  if (request.action === "local-mcp" && !server) return false;
   const setting = server
     ? serverPermission(server)
     : readPermissions()[request.action];
@@ -757,9 +811,14 @@ export function startLocalExec(): void {
     // Asking WHICH servers exist is not using one. It starts nothing, reads
     // nothing, and returns names the user chose themselves — prompting for it
     // would train people to click through the prompt that actually matters.
+    //
+    // Except under Never on the local services row (KYB-710), which refuses
+    // every local MCP request, this one included: a person who has said no
+    // local service may be used has not agreed to show which exist.
     const isDiscovery =
       request.action === "local-mcp" && request.payload?.method === "servers/list";
-    const allowed = isDiscovery || (await authorize(sender, request));
+    const allowed =
+      !refusedByLocalServicesRow(request.action) && (isDiscovery || (await authorize(sender, request)));
     if (!allowed) {
       await post("/api/local-exec/responses", { id: request.id, denied: true });
       if (sender && !sender.isDestroyed()) sender.send("studio:local-done", { id: request.id });

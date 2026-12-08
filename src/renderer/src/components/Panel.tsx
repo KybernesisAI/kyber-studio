@@ -1204,10 +1204,25 @@ const LOCAL_ACTIONS: { action: LocalAction; label: string; detail: string }[] = 
  */
 export const PERMISSION_SAVE_FAILED_MESSAGE = "Couldn’t save that setting. Please try again.";
 
+/**
+ * What the local services row asks before Always overrides servers set to
+ * Never (KYB-710). Always sets every stored server to Always, so a refusal a
+ * person gave one server on a card would be undone without their seeing it.
+ */
+export function localServicesConfirmText(atNever: number): string {
+  return atNever === 1
+    ? "1 server is set to Never. Choosing Always will set it to Always too."
+    : `${atNever} servers are set to Never. Choosing Always will set them to Always too.`;
+}
+
 /** Exported so a test can mount it and drive a refused save (KYB-621). */
 export function LocalPermissions(): ReactNode {
   const [perms, setPerms] = useState<Record<LocalAction, LocalPermission> | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
+  // How many servers are at Never while Always on the local services row
+  // waits to be confirmed; null when nothing is waiting (KYB-710).
+  const [confirmAlways, setConfirmAlways] = useState<number | null>(null);
+  const [confirmBusy, setConfirmBusy] = useState(false);
 
   useEffect(() => {
     let live = true;
@@ -1233,6 +1248,45 @@ export function LocalPermissions(): ReactNode {
     }
   };
 
+  /**
+   * A choice from a select. Always on the local services row sets every server
+   * to Always, so when any server is at Never it is not saved until the person
+   * confirms (KYB-710). If the grants cannot be read, nothing is changed:
+   * main would refuse Always then too, because which servers exist is unknown.
+   */
+  const choose = async (action: LocalAction, value: LocalPermission): Promise<void> => {
+    setConfirmAlways(null);
+    if (action === "local-mcp" && value === "always") {
+      let atNever: number;
+      try {
+        const read = await window.studio?.mcpServerGrants();
+        if (!read?.ok) throw new Error(read ? `server grants not read (${read.reason})` : "no bridge");
+        atNever = read.grants.filter((g) => g.value === "never").length;
+      } catch (error) {
+        console.error(
+          `[permissions] could not save ${action}: ${error instanceof Error ? error.message : String(error)}`,
+        );
+        setSaveError(PERMISSION_SAVE_FAILED_MESSAGE);
+        return;
+      }
+      if (atNever > 0) {
+        setConfirmAlways(atNever);
+        return;
+      }
+    }
+    await set(action, value);
+  };
+
+  const confirmLocalServicesAlways = async (): Promise<void> => {
+    setConfirmBusy(true);
+    try {
+      await set("local-mcp", "always");
+    } finally {
+      setConfirmBusy(false);
+      setConfirmAlways(null);
+    }
+  };
+
   if (!perms) return null;
   const standing = LOCAL_ACTIONS.filter((a) => perms[a.action] !== "ask").length;
 
@@ -1243,28 +1297,48 @@ export function LocalPermissions(): ReactNode {
           <div>What agents may do on this computer</div>
           <div className="muted">
             {standing === 0
-              ? "Every one of these asks first. Answering “always” or “never” on a card is remembered here."
+              ? "Every one of these asks first. Answering “always” or “never” on a card is remembered here, except for local services, where each server keeps its own answer."
               : `${standing} of these no longer ask. Set one back to “Ask” to be prompted again.`}
           </div>
           {saveError ? <div className="muted" role="alert">{saveError}</div> : null}
         </div>
       </div>
       {LOCAL_ACTIONS.map((a) => (
-        <div key={a.action} className="stack-row" style={{ marginTop: 10 }}>
-          <div style={{ flex: 1 }}>
-            <div>{a.label}</div>
-            <div className="muted">{a.detail}</div>
+        <div key={a.action}>
+          <div className="stack-row" style={{ marginTop: 10 }}>
+            <div style={{ flex: 1 }}>
+              <div>{a.label}</div>
+              <div className="muted">{a.detail}</div>
+            </div>
+            <select
+              className="input"
+              style={{ maxWidth: 110 }}
+              value={perms[a.action]}
+              onChange={(e) => void choose(a.action, e.target.value as LocalPermission)}
+            >
+              <option value="ask">Ask</option>
+              <option value="always">Always</option>
+              <option value="never">Never</option>
+            </select>
           </div>
-          <select
-            className="input"
-            style={{ maxWidth: 110 }}
-            value={perms[a.action]}
-            onChange={(e) => void set(a.action, e.target.value as LocalPermission)}
-          >
-            <option value="ask">Ask</option>
-            <option value="always">Always</option>
-            <option value="never">Never</option>
-          </select>
+          {a.action === "local-mcp" && confirmAlways !== null ? (
+            <div className="card" style={{ marginTop: 10 }}>
+              <div style={{ marginBottom: 10 }}>{localServicesConfirmText(confirmAlways)}</div>
+              <div className="stack-row">
+                <button className="btn" onClick={() => setConfirmAlways(null)} disabled={confirmBusy}>
+                  Cancel
+                </button>
+                <div style={{ flex: 1 }} />
+                <button
+                  className="btn btn--primary"
+                  onClick={() => void confirmLocalServicesAlways()}
+                  disabled={confirmBusy}
+                >
+                  Set to Always
+                </button>
+              </div>
+            </div>
+          ) : null}
         </div>
       ))}
     </div>

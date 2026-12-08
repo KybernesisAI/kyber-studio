@@ -39,8 +39,11 @@ import {
   type LocalPermission,
   answerAsk,
   clearServerPermissions,
+  isLocalAction,
+  isLocalPermission,
   readPermissions,
   serverPermission,
+  setLocalServicesPermission,
   setPermission,
   setServerPermission,
 } from "./localExec";
@@ -193,14 +196,13 @@ export function mcpServerGrantsResult(): McpServerGrantsResult {
 /**
  * Set one stored server's agent grant from the panel (KYB-706).
  *
- * The one route to `mcp:<id>` that does not run through a card, so it checks
+ * One of two routes to `mcp:<id>` that do not run through a card (the other is
+ * the local services row, `setLocalPermissionResult`, KYB-710), so it checks
  * what it is given here, in main, and does not trust the renderer: the id must
  * be a server in the stored list, and the value exactly `always` or `ask`.
  * Anything else is refused before the grants file is read, and it is left as
  * it was. `never` is not offered: that is a card's answer, and a box that could
  * write it would hide a refusal behind an unticked box that reads as Ask.
- * `studio:setLocalPermission` passes its input through unchecked, and is not
- * the model for this one.
  *
  * Written through `setServerPermission`, so it is the record a card writes and
  * the one `authorize()` reads, and a save that removes the server clears it.
@@ -219,6 +221,39 @@ export function setMcpServerGrantResult(input: unknown): McpServerGrantsResult {
   if (!stored) return { ok: false, reason: "unknown-server" };
   setServerPermission(id, value);
   return mcpServerGrantsResult();
+}
+
+/**
+ * Set one row of "What agents may do on this computer" from Settings.
+ *
+ * Checked here, in main, before anything is read or written (KYB-710): the
+ * action must be one of `LOCAL_ACTIONS` and the value exactly `ask`,
+ * `always` or `never`. Anything else throws, which the panel shows as its
+ * save-failed message, and `local-permissions.json` is left as it was. Before
+ * KYB-710 the input went straight to `setPermission`, and a bad value would
+ * now be written to every server.
+ *
+ * The `local-mcp` row is the setting for every local service, and the
+ * instance it asks about is the server. Always and Ask also set every stored
+ * server to that value, in the same write as the row; Never writes the row
+ * only, and is enforced when a request arrives. While the server config cannot
+ * be read, which servers exist is unknown, so Always and Ask are refused, and
+ * Never still applies, because refusing must always be possible.
+ */
+export function setLocalPermissionResult(input: unknown): Record<LocalAction, LocalPermission> {
+  const { action, value } = (input ?? {}) as { action?: unknown; value?: unknown };
+  if (!isLocalAction(action)) throw new Error("Refused: not a local action.");
+  if (!isLocalPermission(value)) throw new Error("Refused: a permission is ask, always or never.");
+  if (action !== "local-mcp") {
+    setPermission(action, value);
+  } else if (value === "never") {
+    setLocalServicesPermission(value, []);
+  } else {
+    // Only ids in the stored list. A stray `mcp:` key for a server that is no
+    // longer stored is not a server that exists, and is left alone.
+    setLocalServicesPermission(value, [...new Set(listServers().map((s) => s.id))]);
+  }
+  return readPermissions();
 }
 
 /** One stored env value for the edit form's eye; see `revealEnvValue`. */
@@ -325,13 +360,7 @@ export function registerIpc(): void {
     "studio:manage",
     (_e, input: { url: string; path: string; body?: unknown; timeoutMs?: number }) => manageCall(input),
   );
-  ipcMain.handle(
-    "studio:setLocalPermission",
-    (_e, input: { action: LocalAction; value: LocalPermission }) => {
-      setPermission(input.action, input.value);
-      return readPermissions();
-    },
-  );
+  ipcMain.handle("studio:setLocalPermission", (_e, input: unknown) => setLocalPermissionResult(input));
 
   ipcMain.handle(
     "studio:provisionLocal",
