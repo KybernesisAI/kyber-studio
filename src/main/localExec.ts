@@ -97,8 +97,9 @@ export function isLocalAction(value: unknown): value is LocalAction {
  * the instance it asks about is the server. Never means no local service is
  * used, whatever a server's own grant says, and that includes being told which
  * services exist. Checked before discovery and before any server grant, so a
- * server added later is refused too. The grants are not touched, and apply
- * again once the row leaves Never.
+ * server added later is refused too. Never itself leaves the grants as they
+ * are; the row leaves Never only for Ask or Always, and each of those sets
+ * every stored server to its own value (`setLocalServicesPermission`).
  */
 export function refusedByLocalServicesRow(action: LocalAction): boolean {
   return action === "local-mcp" && readPermissions()["local-mcp"] === "never";
@@ -152,8 +153,7 @@ export function setServerPermission(serverId: string, value: LocalPermission): v
  * `mcp:<id>` in `serverIds` is set to the same value. The row's own Always is
  * never read at request time, so a server added afterwards starts at Ask (the
  * save that adds it clears any grant for a new id, KYB-591). Never writes the
- * row only, because it is enforced at request time and leaves the grants to
- * apply again later.
+ * row only, because it is enforced at request time.
  *
  * One atomic write of the row and the servers together, so the file never holds
  * the row without its servers or the other way round. Keys for servers not in
