@@ -3,6 +3,7 @@ import { killTree, shellInvocation } from "./platformShell";
 import { existsSync, mkdirSync, readFileSync, renameSync } from "node:fs";
 import { stat } from "node:fs/promises";
 import { join } from "node:path";
+import { StringDecoder } from "node:string_decoder";
 import { app, safeStorage } from "electron";
 import { writeAtomic } from "./atomicWrite";
 import { isCredentialStoreAvailable, selectedStorageBackend } from "./credentialStorage";
@@ -47,6 +48,8 @@ interface Running {
   buffer: string;
   /** Recent stderr, which is where MCP servers say what is wrong. */
   log: string[];
+  /** stderr after its last newline, not yet a line. */
+  partial: string;
   /** In-flight JSON-RPC calls, by id. */
   pending: Map<number, { resolve(value: unknown): void; reject(error: Error): void }>;
   nextId: number;
@@ -56,6 +59,29 @@ interface Running {
 }
 
 const running = new Map<string, Running>();
+
+/**
+ * The most of one stderr line that is kept, in characters.
+ *
+ * A line is held until its newline arrives, and a server that never sends one
+ * (progress written with `\r`, or a stuck loop) would otherwise grow it without
+ * limit. Before KYB-709 each entry was one pipe read, and a read is at most
+ * 64 KiB, so this keeps the bound the log already had. The head is kept, not
+ * the tail, because the start of a line is what usually says what went wrong.
+ */
+const STDERR_LINE_LIMIT = 64 * 1024;
+
+/**
+ * `held + more`, cut to its first STDERR_LINE_LIMIT characters.
+ *
+ * Once `held` is full nothing more is joined to it, so a line that never ends
+ * costs no more per read than the read itself, however long it has run.
+ */
+function lineHead(held: string, more: string): string {
+  if (held.length >= STDERR_LINE_LIMIT) return held;
+  const line = held + more;
+  return line.length > STDERR_LINE_LIMIT ? line.slice(0, STDERR_LINE_LIMIT) : line;
+}
 
 function configPath(): string {
   const dir = app.getPath("userData");
@@ -1054,6 +1080,7 @@ function ensure(server: LocalMcpServer): Running {
     child,
     buffer: "",
     log: [],
+    partial: "",
     pending: new Map(),
     nextId: 1,
     startedAt: Date.now(),
@@ -1067,8 +1094,17 @@ function ensure(server: LocalMcpServer): Running {
   // A child that stays alive after a failed write is bounded by `send`'s timeouts.
   child.stdin.on("error", () => {});
 
+  // One decoder per pipe per child, because a pipe delivers bytes, not
+  // characters. Decoding each chunk on its own turns a multibyte character
+  // that falls on a chunk boundary into two replacement characters, and on
+  // stdout that is still valid JSON: the tool's result is silently changed
+  // rather than rejected (KYB-709). A decoder holds the partial bytes back
+  // until the rest arrives.
+  const stdoutText = new StringDecoder("utf8");
+  const stderrText = new StringDecoder("utf8");
+
   child.stdout.on("data", (chunk: Buffer) => {
-    state.buffer += chunk.toString("utf8");
+    state.buffer += stdoutText.write(chunk);
     let newline = state.buffer.indexOf("\n");
     while (newline !== -1) {
       const line = state.buffer.slice(0, newline).trim();
@@ -1100,13 +1136,36 @@ function ensure(server: LocalMcpServer): Running {
   //
   // Kept in memory only, and never sent to the agent: these lines routinely
   // contain connection strings.
+  //
+  // Line-buffered, as stdout is. A pipe splits a long line, or one written in
+  // two parts, across several reads; splitting each read on its own made one
+  // line into several entries, and since the person is shown only the last
+  // two, a 200 KB line lost its start and showed two fragments of padding
+  // (KYB-709). Whatever follows the last newline waits in `state.partial` for
+  // the rest, where `serverStatus` can still see it: a server that prints a
+  // sign-in link with no newline and then waits for the person is the case
+  // that matters most.
+  //
+  // Only the new text is searched for newlines. Searching the held line again
+  // on every read made a long line with no newline cost time in proportion to
+  // its length on each read, on the main process.
+  const keepLine = (line: string): void => {
+    const trimmed = line.trim();
+    if (!trimmed) return;
+    state.log.push(trimmed);
+    if (state.log.length > 40) state.log.shift();
+  };
   child.stderr.on("data", (chunk: Buffer) => {
-    for (const line of chunk.toString("utf8").split("\n")) {
-      const trimmed = line.trim();
-      if (!trimmed) continue;
-      state.log.push(trimmed);
-      if (state.log.length > 40) state.log.shift();
+    const text = stderrText.write(chunk);
+    let start = 0;
+    let newline = text.indexOf("\n");
+    while (newline !== -1) {
+      keepLine(lineHead(state.partial, text.slice(start, newline)));
+      state.partial = "";
+      start = newline + 1;
+      newline = text.indexOf("\n", start);
     }
+    state.partial = lineHead(state.partial, text.slice(start));
   });
 
   // A command that cannot start at all — ENOENT, no permission — emits this and
@@ -1130,6 +1189,12 @@ function ensure(server: LocalMcpServer): Running {
   });
 
   child.on("exit", (code) => {
+    // Flushed first, before anything reads the log. A server may write its
+    // last words with no trailing newline and exit, and with a buffer that
+    // text would otherwise never become a line. The decoder may also still
+    // hold the start of a character that never completed.
+    keepLine(lineHead(state.partial, stderrText.end()));
+    state.partial = "";
     state.ready = undefined;
     // A server that exits during startup has usually said why on stderr — and
     // has certainly not answered the call that started it.
@@ -1280,11 +1345,17 @@ export function serverStatus(id: string): {
 
   const state = running.get(id);
   if (!state) return { running: false, log: [], ...(credentials ? { credentials } : {}) };
-  const joined = state.log.join(" ");
+  // The line still waiting for its newline is shown as the last entry, but
+  // not stored as one, because the next read may extend it. A server that
+  // prints its sign-in link with no newline and then waits would otherwise
+  // show nothing, and Connect would say it offers no sign-in step.
+  const partial = state.partial.trim();
+  const log = partial ? [...state.log, partial] : state.log;
+  const joined = log.join(" ");
   const url = /https?:\/\/[^\s"']+/.exec(joined)?.[0];
   return {
     running: !state.child.killed,
-    log: state.log.slice(-12),
+    log: log.slice(-12),
     ...(url ? { signInUrl: url } : {}),
     ...(credentials ? { credentials } : {}),
   };
