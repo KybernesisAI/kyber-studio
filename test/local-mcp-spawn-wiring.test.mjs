@@ -119,12 +119,30 @@ async function start(platform, serverId) {
 }
 
 test("an MCP server on POSIX starts through a login shell, with the line last", async () => {
-  const child = await start("linux", "posix");
+  // SHELL pinned to one on KYB-708's allow-list, so the argv below does not
+  // depend on the host's own shell.
+  const had = Object.prototype.hasOwnProperty.call(process.env, "SHELL");
+  const original = process.env.SHELL;
+  process.env.SHELL = "/bin/bash";
+  let child;
+  try {
+    child = await start("linux", "posix");
+  } finally {
+    if (had) process.env.SHELL = original;
+    else delete process.env.SHELL;
+  }
 
   // Spawning `invocation.args[0]` instead of `invocation.file` would try to
   // exec "-lc" here, and no server would start on macOS or Linux either.
-  assert.equal(child.file, process.env.SHELL ?? "/bin/bash");
-  assert.deepEqual(child.args, ["-lc", "npx -y probe-mcp"]);
+  assert.equal(child.file, "/bin/bash");
+  // KYB-708: the login shell prints a marker after the profile and then runs
+  // the line in a fresh shell of its own kind. The line is still last, and
+  // still exactly what the config holds.
+  assert.equal(child.args.length, 4);
+  assert.equal(child.args[0], "-lc");
+  assert.match(child.args[1], /^printf '\\n%s\\n' KYB-SHELL-READY-[0-9a-f]{32} >&2; exec "\$0" -c "\$1"$/);
+  assert.equal(child.args[2], "/bin/bash");
+  assert.equal(child.args.at(-1), "npx -y probe-mcp");
 });
 
 test("an MCP server on Windows starts through cmd.exe, quoted, not /bin/bash", async () => {

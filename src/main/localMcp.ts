@@ -1,5 +1,6 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { killTree, shellInvocation } from "./platformShell";
+import { killTree, mcpServerInvocation } from "./platformShell";
+import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync } from "node:fs";
 import { stat } from "node:fs/promises";
 import { join } from "node:path";
@@ -50,6 +51,11 @@ interface Running {
   log: string[];
   /** stderr after its last newline, not yet a line. */
   partial: string;
+  /**
+   * The line the shell prints on stderr after the user's profile (KYB-708),
+   * until it arrives; `undefined` once it has, or when none is expected.
+   */
+  marker?: string;
   /** In-flight JSON-RPC calls, by id. */
   pending: Map<number, { resolve(value: unknown): void; reject(error: Error): void }>;
   nextId: number;
@@ -1056,7 +1062,10 @@ function ensure(server: LocalMcpServer): Running {
   // whitespace, so every token is whitespace-free by construction. Hand-editing
   // local-mcp.json can defeat that; see the ticket linked from Lane A.
   const line = [server.command, ...server.args].join(" ");
-  const invocation = shellInvocation(line);
+  // A new marker for every start, random rather than a timestamp, so nothing
+  // a profile or an earlier process printed can be taken for it (KYB-708).
+  // Hex, because `mcpServerInvocation` puts it into shell text unquoted.
+  const invocation = mcpServerInvocation(line, `KYB-SHELL-READY-${randomBytes(16).toString("hex")}`);
   let child: ChildProcessWithoutNullStreams;
   try {
     child = spawn(invocation.file, invocation.args, {
@@ -1081,6 +1090,7 @@ function ensure(server: LocalMcpServer): Running {
     buffer: "",
     log: [],
     partial: "",
+    marker: invocation.marker,
     pending: new Map(),
     nextId: 1,
     startedAt: Date.now(),
@@ -1149,9 +1159,22 @@ function ensure(server: LocalMcpServer): Running {
   // Only the new text is searched for newlines. Searching the held line again
   // on every read made a long line with no newline cost time in proportion to
   // its length on each read, on the main process.
+  //
+  // The login shell runs the user's profile first, on this same pipe, and
+  // nothing in a line says whether the profile or the server wrote it. So the
+  // shell prints a marker line between the two (KYB-708), and when it arrives
+  // everything before it is the profile's and is dropped, the marker included.
+  // Until then nothing is dropped: a profile that exits early never prints
+  // the marker, and what it said is then the only explanation there is.
   const keepLine = (line: string): void => {
     const trimmed = line.trim();
     if (!trimmed) return;
+    if (state.marker !== undefined && trimmed === state.marker) {
+      state.marker = undefined;
+      state.log.length = 0;
+      state.partial = "";
+      return;
+    }
     state.log.push(trimmed);
     if (state.log.length > 40) state.log.shift();
   };
@@ -1202,7 +1225,8 @@ function ensure(server: LocalMcpServer): Running {
     // What it said goes in `detail`, for the panel, and never in the message,
     // which is relayed to the agent (KYB-703). The stderr handler above keeps
     // these lines in memory only because they routinely carry connection
-    // strings, and through the login shell whatever the user's profile prints.
+    // strings, and, when the shell printed no marker, whatever the user's
+    // profile printed through the login shell.
     if (state.pending.size) {
       const said = state.log.slice(-2).join(" · ");
       const failure = new ServerStartError(
@@ -1349,7 +1373,13 @@ export function serverStatus(id: string): {
   // not stored as one, because the next read may extend it. A server that
   // prints its sign-in link with no newline and then waits would otherwise
   // show nothing, and Connect would say it offers no sign-in step.
-  const partial = state.partial.trim();
+  //
+  // Except a held line that could still become the marker (KYB-708). The
+  // marker is written in one `printf`, but a pipe may hand it over in two
+  // reads, and its first half is neither the server's words nor worth showing.
+  // Anything held before the marker arrives is the profile's in any case.
+  const held = state.partial.trim();
+  const partial = held && state.marker?.startsWith(held) ? "" : held;
   const log = partial ? [...state.log, partial] : state.log;
   const joined = log.join(" ");
   const url = /https?:\/\/[^\s"']+/.exec(joined)?.[0];

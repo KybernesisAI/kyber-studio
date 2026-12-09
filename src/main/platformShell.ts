@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { join } from "node:path";
+import { join, posix } from "node:path";
 
 /**
  * How to run a command line, and how to stop it, on the platform we are on.
@@ -96,6 +96,77 @@ export function shellInvocation(commandLine: string): ShellInvocation {
     file: process.env.SHELL ?? "/bin/bash",
     args: ["-lc", commandLine],
   };
+}
+
+/**
+ * The shells whose login form runs `mcpServerInvocation`'s script, by basename.
+ *
+ * The script is POSIX syntax. fish and tcsh would not run it, so a shell not
+ * on this list is started exactly as `shellInvocation` starts it, and prints
+ * no marker (KYB-708).
+ */
+const MARKER_SHELLS = new Set(["bash", "zsh", "sh", "dash", "ksh", "ash"]);
+
+/** What `mcpServerInvocation` returns: the spawn, and the marker it prints. */
+export interface McpServerInvocation extends ShellInvocation {
+  /**
+   * The line the shell writes to stderr once the user's profile has run and
+   * before the server starts, or `undefined` when this invocation prints none.
+   */
+  marker?: string;
+}
+
+/**
+ * Run a local MCP server's `commandLine`, marking where the profile ends.
+ *
+ * ## Why a marker
+ *
+ * A login shell runs the user's profile before the command, and whatever the
+ * profile writes to stderr arrives on the same pipe as the server's own
+ * stderr. The panel showed those lines as the server's words, and Connect
+ * could open a link the profile printed instead of the server's sign-in link
+ * (KYB-708). So for a shell on the allow-list this prints `marker` on its own
+ * line after the profile, and the reader in `localMcp.ts` drops every stderr
+ * line that came before it.
+ *
+ * ## The form, and why
+ *
+ * `$SHELL -lc '<script>' $SHELL '<commandLine>'`. The login shell runs the
+ * profile, then the script, which prints the marker and then replaces itself
+ * with a NON-login shell of the same kind running the command line. So:
+ *
+ * - the command line is its own argument (`$1`), and is never part of the
+ *   script's text, so nothing in it is parsed twice;
+ * - the profile's exported environment, PATH included, carries over, which is
+ *   the reason `-l` is used at all;
+ * - `exec` keeps the process we hold as the server's shell, so stopping a
+ *   server stops it as it did before. `eval "$1"` was measured leaving the
+ *   server running under bash after SIGTERM, because bash stayed as its parent.
+ *
+ * What it costs: the command line can no longer call a function the profile
+ * defines, or read a variable the profile sets without exporting it.
+ *
+ * The marker is put into the script as text rather than passed in the
+ * environment, which the server would inherit. That is only safe because the
+ * caller generates it from letters, digits and hyphens, and it is checked here.
+ * `printf` writes a newline first, so a profile's unfinished last line cannot
+ * join it.
+ *
+ * ## Only for MCP servers, and not on Windows
+ *
+ * The run-commands action keeps `shellInvocation` unchanged. On Windows this
+ * IS `shellInvocation`: `/d` already stops `cmd.exe` running AutoRun, the
+ * nearest thing Windows has to a profile, so there is nothing to mark.
+ */
+export function mcpServerInvocation(commandLine: string, marker: string): McpServerInvocation {
+  if (process.platform === "win32") return shellInvocation(commandLine);
+  const shell = process.env.SHELL ?? "/bin/bash";
+  if (!MARKER_SHELLS.has(posix.basename(shell))) return { file: shell, args: ["-lc", commandLine] };
+  // Interpolated into shell text below, so anything but this alphabet would be
+  // a quoting bug. It never happens with the caller's markers; this is a guard.
+  if (!/^[A-Za-z0-9-]+$/.test(marker)) throw new Error("A shell marker must be letters, digits and hyphens.");
+  const script = `printf '\\n%s\\n' ${marker} >&2; exec "$0" -c "$1"`;
+  return { file: shell, args: ["-lc", script, shell, commandLine], marker };
 }
 
 /**
