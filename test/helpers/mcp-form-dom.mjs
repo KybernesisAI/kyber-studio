@@ -86,6 +86,19 @@ export async function type(element, value) {
   });
 }
 
+/**
+ * Choose `value` in a `<select>`, as a person picking an option does: the
+ * value is set and a `change` event bubbles to React's listener (KYB-711).
+ */
+export async function choose(element, value) {
+  assert.ok(element, "nothing to choose in");
+  await act(async () => {
+    element.value = value;
+    element.dispatchEvent(new dom.window.Event("change", { bubbles: true }));
+  });
+  await flush();
+}
+
 export async function mount(studio) {
   dom.window.studio = studio;
   useStore.setState({

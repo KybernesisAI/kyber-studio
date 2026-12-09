@@ -173,14 +173,14 @@ export function saveMcpServersResult(
 }
 
 /**
- * The agent grant of every stored server, for the panel's “Allow agents to
- * start and use this server” box (KYB-706). The same `mcp:<id>` record a
+ * The agent grant of every stored server, for the panel's Ask, Always or Never
+ * dropdown (KYB-706, KYB-711). The same `mcp:<id>` record a
  * card's Always allow or Never writes, read through `serverPermission`.
  *
  * Pairs, not a map keyed by id: an id is whatever the hand-editable file says,
  * and the context bridge drops an own `__proto__` key from any object (KYB-700).
- * Refused while the config cannot be read, so the panel shows no box over a
- * list it cannot show either.
+ * Refused while the config cannot be read, so the panel shows no dropdown
+ * over a list it cannot show either.
  */
 export function mcpServerGrantsResult(): McpServerGrantsResult {
   let ids: string[];
@@ -194,22 +194,23 @@ export function mcpServerGrantsResult(): McpServerGrantsResult {
 }
 
 /**
- * Set one stored server's agent grant from the panel (KYB-706).
+ * Set one stored server's agent grant from the panel (KYB-706, KYB-711).
  *
  * One of two routes to `mcp:<id>` that do not run through a card (the other is
  * the local services row, `setLocalPermissionResult`, KYB-710), so it checks
  * what it is given here, in main, and does not trust the renderer: the id must
- * be a server in the stored list, and the value exactly `always` or `ask`.
- * Anything else is refused before the grants file is read, and it is left as
- * it was. `never` is not offered: that is a card's answer, and a box that could
- * write it would hide a refusal behind an unticked box that reads as Ask.
+ * be a server in the stored list, and the value exactly `always`, `ask` or
+ * `never`. Anything else is refused before the grants file is read, and it is
+ * left as it was. KYB-706 refused `never`, because its checkbox could not show
+ * it and an unticked box read as Ask; the panel's dropdown shows Never, so it
+ * is accepted since KYB-711.
  *
  * Written through `setServerPermission`, so it is the record a card writes and
  * the one `authorize()` reads, and a save that removes the server clears it.
  */
 export function setMcpServerGrantResult(input: unknown): McpServerGrantsResult {
   const { id, value } = (input ?? {}) as { id?: unknown; value?: unknown };
-  if (value !== "always" && value !== "ask") return { ok: false, reason: "bad-value" };
+  if (value !== "always" && value !== "ask" && value !== "never") return { ok: false, reason: "bad-value" };
   if (typeof id !== "string" || !id) return { ok: false, reason: "unknown-server" };
   let stored: boolean;
   try {

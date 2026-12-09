@@ -10,9 +10,13 @@ import { contextBridgeCopy } from "./helpers/context-bridge.mjs";
  * The real `Plugins` under jsdom (`test/helpers/mcp-form-dom.mjs`), joined to
  * the real IPC handlers by `contextBridgeCopy` as the KYB-704 panel tests join
  * them, and the real relay handler driven by `test/helpers/relay-harness.mjs`
- * in the same process, over the same userData folder. So a box ticked on
+ * in the same process, over the same userData folder. So a grant chosen on
  * screen is followed through `local-permissions.json` to what an agent's
  * request gets: a card, or an answer without one.
+ *
+ * Since KYB-711 the grant is a dropdown, Ask, Always or Never, where KYB-706
+ * had a checkbox, and the channel accepts `never`. The tests here drive the
+ * dropdown; what KYB-711 adds is in test/kyb-711-*.test.mjs.
  */
 
 const relay = await relayHarness({ ipc: true });
@@ -20,7 +24,8 @@ const dom = await import("./helpers/mcp-form-dom.mjs");
 
 const KEY = `mcp:${relay.SERVER_ID}`;
 const NAME = "KYB 706 fixture";
-const LABEL = "Allow agents to start and use this server";
+/** The accessible name of the grant's dropdown (KYB-711). */
+const LABEL = "Agent access";
 
 beforeEach(() => relay.reset());
 
@@ -37,17 +42,16 @@ function joinedApi() {
   };
 }
 
-/** The grant box inside `root`, found by its words. */
-const boxIn = (root) =>
-  [...(root?.querySelectorAll("label") ?? [])].find((l) => (l.textContent ?? "").trim() === LABEL)?.querySelector("input");
+/** The grant dropdown inside `root`, found by its accessible name. */
+const grantIn = (root) => root?.querySelector(`select[aria-label="${LABEL}"]`) ?? undefined;
 
-/** The box on a server's row. Fails when the row or its box is not on screen. */
-function rowBox(host, name = NAME) {
+/** The dropdown on a server's row. Fails when the row or its dropdown is not on screen. */
+function rowGrant(host, name = NAME) {
   const r = dom.row(host, name);
   assert.ok(r, `no row named ${name}`);
-  const box = boxIn(r);
-  assert.ok(box, `${name}'s row has no "${LABEL}" box`);
-  return box;
+  const select = grantIn(r);
+  assert.ok(select, `${name}'s row has no "${LABEL}" dropdown`);
+  return select;
 }
 
 async function withPanel(fn) {
@@ -74,15 +78,15 @@ async function servedWithoutCard(action, payload, what) {
 
 // ---- AC2: a server allowed from the panel is used with no card ----------------------
 
-test("KYB-706 AC2: ticking the row's box stores mcp:<id> = always, and tools/list and tools/call are then served with no card", async () => {
+test("KYB-706 AC2: choosing Always on the row's dropdown stores mcp:<id> = always, and tools/list and tools/call are then served with no card", async () => {
   await withPanel(async (host) => {
-    assert.equal(rowBox(host).checked, false, "precondition: the box is ticked with no grant stored");
-    await dom.click(rowBox(host));
-    assert.equal(rowBox(host).checked, true, "the box did not stay ticked");
+    assert.equal(rowGrant(host).value, "ask", "precondition: the dropdown does not read Ask with no grant stored");
+    await dom.choose(rowGrant(host), "always");
+    assert.equal(rowGrant(host).value, "always", "the dropdown did not stay at Always");
   });
 
   // What the agent gets first, then what is stored: a grant under any other
-  // key reads back as ticked in the panel and is never honoured by authorize().
+  // key reads back as Always in the panel and is never honoured by authorize().
   const listed = await servedWithoutCard("local-mcp", { server: relay.SERVER_ID, method: "tools/list" }, "tools/list");
   assert.deepEqual(listed.result.tools.map((t) => t.name), ["echo"]);
   assert.equal(relay.started(), true, "the server did not start");
@@ -92,24 +96,24 @@ test("KYB-706 AC2: ticking the row's box stores mcp:<id> = always, and tools/lis
     "tools/call",
   );
   assert.equal(called.result.content[0].text, "hello from the fixture");
-  assert.equal(relay.grants()[KEY], "always", `ticking stored ${JSON.stringify(relay.grants())}`);
+  assert.equal(relay.grants()[KEY], "always", `choosing Always stored ${JSON.stringify(relay.grants())}`);
 });
 
 test("KYB-706 AC2: allowed from the panel, tools/list is served with no window open to ask in", async () => {
-  await withPanel((host) => dom.click(rowBox(host)));
+  await withPanel((host) => dom.choose(rowGrant(host), "always"));
   relay.useWindow("none");
   const listed = await servedWithoutCard("local-mcp", { server: relay.SERVER_ID, method: "tools/list" }, "tools/list");
   assert.deepEqual(listed.result.tools.map((t) => t.name), ["echo"]);
 });
 
-// ---- AC3: unticking returns the server to Ask ---------------------------------------
+// ---- AC3: choosing Ask returns the server to Ask ------------------------------------
 
-test("KYB-706 AC3: unticking the box returns the server to Ask, and the next tools/list sends a card", async () => {
+test("KYB-706 AC3: choosing Ask on the row's dropdown returns the server to Ask, and the next tools/list sends a card", async () => {
   writeFileSync(relay.permsPath, JSON.stringify({ [KEY]: "always" }), "utf8");
   await withPanel(async (host) => {
-    assert.equal(rowBox(host).checked, true, "precondition: an always grant does not show as ticked");
-    await dom.click(rowBox(host));
-    assert.equal(rowBox(host).checked, false, "the box did not untick");
+    assert.equal(rowGrant(host).value, "always", "precondition: an always grant does not read Always");
+    await dom.choose(rowGrant(host), "ask");
+    assert.equal(rowGrant(host).value, "ask", "the dropdown did not move to Ask");
   });
   assert.equal(relay.grants()[KEY], "ask");
 
@@ -123,28 +127,28 @@ test("KYB-706 AC3: unticking the box returns the server to Ask, and the next too
 
 // ---- AC4: a grant given while adding a server survives the add ----------------------
 
-/** Add a server through the form, with its grant box ticked or not. */
-async function addThroughForm(host, name, { tick }) {
+/** Add a server through the form, with its grant dropdown at `grant`, or left at Ask. */
+async function addThroughForm(host, name, { grant }) {
   await dom.click(dom.buttonIn(host, "Add one on this computer"));
   const form = dom.form(host);
   assert.ok(form, "the add form did not open");
-  const box = boxIn(form);
-  assert.ok(box, `the add form has no "${LABEL}" box`);
-  assert.equal(box.checked, false, "the add form's box starts ticked");
+  const select = grantIn(form);
+  assert.ok(select, `the add form has no "${LABEL}" dropdown`);
+  assert.equal(select.value, "ask", "the add form's dropdown does not start at Ask");
   await dom.type(dom.field(host, "Name"), name);
   await dom.type(
     dom.field(host, "Command"),
     `${process.execPath} ${relay.fixture} ${relay.marker} DISTINCT_ARG_706`,
   );
-  if (tick) await dom.click(boxIn(dom.form(host)));
+  if (grant) await dom.choose(grantIn(dom.form(host)), grant);
   await dom.click(dom.buttonIn(dom.form(host), "Add"));
   assert.equal(dom.form(host), undefined, "the add form did not close");
 }
 
-test("KYB-706 AC4: Add with the box ticked stores mcp:<id> = always for the new server, after the save", async () => {
+test("KYB-706 AC4: Add with Always chosen in the form stores mcp:<id> = always for the new server, after the save", async () => {
   await withPanel(async (host) => {
-    await addThroughForm(host, "Added With Grant", { tick: true });
-    assert.equal(rowBox(host, "Added With Grant").checked, true, "the new row's box is not ticked");
+    await addThroughForm(host, "Added With Grant", { grant: "always" });
+    assert.equal(rowGrant(host, "Added With Grant").value, "always", "the new row's dropdown does not read Always");
   });
   const stored = JSON.parse(readFileSync(relay.configPath, "utf8")).servers.map((s) => s.id);
   assert.ok(stored.includes("added-with-grant"), `the server was not stored: ${stored}`);
@@ -153,8 +157,8 @@ test("KYB-706 AC4: Add with the box ticked stores mcp:<id> = always for the new 
   await servedWithoutCard("local-mcp", { server: "added-with-grant", method: "tools/list" }, "tools/list on the added server");
 });
 
-test("KYB-706 AC4: Add with the box left unticked stores no grant, and the new server still asks", async () => {
-  await withPanel((host) => addThroughForm(host, "Added Without Grant", { tick: false }));
+test("KYB-706 AC4: Add with the form's dropdown left at Ask stores no grant, and the new server still asks", async () => {
+  await withPanel((host) => addThroughForm(host, "Added Without Grant", {}));
   assert.equal(relay.grants()["mcp:added-without-grant"], undefined);
   const pending = relay.request("local-mcp", { server: "added-without-grant", method: "tools/list" });
   const first = await pending.first;
@@ -163,38 +167,38 @@ test("KYB-706 AC4: Add with the box left unticked stores no grant, and the new s
   await pending.response;
 });
 
-test("KYB-706 AC4: ticking the box in the edit form and saving stores mcp:<id> = always", async () => {
+test("KYB-706 AC4: choosing Always in the edit form and saving stores mcp:<id> = always", async () => {
   await withPanel(async (host) => {
     await dom.menu(host, NAME, "Edit");
-    const box = boxIn(dom.form(host));
-    assert.ok(box, `the edit form has no "${LABEL}" box`);
-    assert.equal(box.checked, false, "precondition: the edit form's box is ticked with no grant stored");
-    await dom.click(box);
+    const select = grantIn(dom.form(host));
+    assert.ok(select, `the edit form has no "${LABEL}" dropdown`);
+    assert.equal(select.value, "ask", "precondition: the edit form's dropdown does not read Ask with no grant stored");
+    await dom.choose(select, "always");
     await dom.click(dom.buttonIn(dom.form(host), "Save"));
-    assert.equal(rowBox(host).checked, true);
+    assert.equal(rowGrant(host).value, "always");
   });
   assert.equal(relay.grants()[KEY], "always");
 });
 
-test("KYB-706 AC4: the row's box changed while the edit form is open, then Save with the form's box untouched, leaves the row's answer stored", async () => {
+test("KYB-706 AC4: the row's dropdown changed while the edit form is open, then Save with the form's dropdown untouched, leaves the row's answer stored", async () => {
   writeFileSync(relay.permsPath, JSON.stringify({ [KEY]: "always" }), "utf8");
   await withPanel(async (host) => {
     await dom.menu(host, NAME, "Edit");
-    assert.equal(boxIn(dom.form(host))?.checked, true, "precondition: the edit form's box is not ticked over always");
-    // The row's own box stays usable while the form is open.
-    await dom.click(rowBox(host));
-    assert.equal(relay.grants()[KEY], "ask", "precondition: unticking the row's box did not store ask");
+    assert.equal(grantIn(dom.form(host))?.value, "always", "precondition: the edit form's dropdown does not read Always over always");
+    // The row's own dropdown stays usable while the form is open.
+    await dom.choose(rowGrant(host), "ask");
+    assert.equal(relay.grants()[KEY], "ask", "precondition: choosing Ask on the row did not store ask");
     await dom.click(dom.buttonIn(dom.form(host), "Save"));
     assert.equal(dom.form(host), undefined, "the edit form did not close");
   });
-  assert.equal(relay.grants()[KEY], "ask", "an untouched form box wrote the grant it opened with back over the row's");
+  assert.equal(relay.grants()[KEY], "ask", "an untouched form dropdown wrote the grant it opened with back over the row's");
 });
 
-test("KYB-706 AC4: Save on the edit form of a server refused on a card, with the box untouched, leaves never stored", async () => {
+test("KYB-706 AC4: Save on the edit form of a server refused on a card, with the dropdown untouched, leaves never stored", async () => {
   writeFileSync(relay.permsPath, JSON.stringify({ [KEY]: "never" }), "utf8");
   await withPanel(async (host) => {
     await dom.menu(host, NAME, "Edit");
-    assert.equal(boxIn(dom.form(host))?.checked, false, "precondition: the edit form's box is ticked over never");
+    assert.equal(grantIn(dom.form(host))?.value, "never", "precondition: the edit form's dropdown does not read Never over never");
     await dom.click(dom.buttonIn(dom.form(host), "Save"));
     assert.equal(dom.form(host), undefined, "the edit form did not close");
   });
@@ -209,18 +213,18 @@ test("KYB-706: a refused grant on a row that is Off says so on its own line, and
     // The server leaves the stored list behind the panel's back, so main
     // refuses the id as not stored.
     relay.givenStored([]);
-    await dom.click(rowBox(host));
+    await dom.choose(rowGrant(host), "always");
     assert.equal(relay.grants()[KEY], undefined, "precondition: the refused set stored something");
     assert.ok(
       dom.text(dom.row(host, NAME)).includes("That didn\u2019t work. Please try again."),
       `the refusal is not said: ${dom.text(dom.row(host, NAME))}`,
     );
     assert.equal(meta(), "Off", "the refusal took the row's Off");
-    assert.equal(rowBox(host).checked, false, "the box shows a grant that was refused");
+    assert.equal(rowGrant(host).value, "ask", "the dropdown shows a grant that was refused, not the stored Ask");
 
     // Cleared on the next set that succeeds.
     relay.givenStored([relay.storedServer({ enabled: false })]);
-    await dom.click(rowBox(host));
+    await dom.choose(rowGrant(host), "always");
     assert.equal(relay.grants()[KEY], "always");
     assert.ok(!dom.text(dom.row(host, NAME)).includes("didn\u2019t work"), "the refusal is still said after a set succeeded");
   });
@@ -228,7 +232,7 @@ test("KYB-706: a refused grant on a row that is Off says so on its own line, and
 
 // ---- AC5: one record, and removal clears it -----------------------------------------
 
-test("KYB-706 AC5: a card answered Always allow shows as a ticked box on that server's row", async () => {
+test("KYB-706 AC5: a card answered Always allow shows as Always in that server's row dropdown", async () => {
   const pending = relay.request("local-mcp", { server: relay.SERVER_ID, method: "tools/list" });
   const first = await pending.first;
   assert.ok(first.card, "precondition: no card for an ungranted tools/list");
@@ -237,14 +241,14 @@ test("KYB-706 AC5: a card answered Always allow shows as a ticked box on that se
   assert.equal(relay.grants()[KEY], "always", "precondition: the card's answer was not stored");
 
   await withPanel(async (host) => {
-    assert.equal(rowBox(host).checked, true, "the card's Always allow is not shown as a ticked box");
+    assert.equal(rowGrant(host).value, "always", "the card's Always allow does not read Always");
   });
 });
 
 test("KYB-706 AC5: removing a server allowed from the panel leaves no mcp:<id> in local-permissions.json", async () => {
   await withPanel(async (host) => {
-    await dom.click(rowBox(host));
-    assert.equal(relay.grants()[KEY], "always", "precondition: ticking stored nothing");
+    await dom.choose(rowGrant(host), "always");
+    assert.equal(relay.grants()[KEY], "always", "precondition: choosing Always stored nothing");
     await dom.menu(host, NAME, "Remove");
     assert.equal(dom.row(host, NAME), undefined, "the row is still there");
   });
@@ -256,24 +260,21 @@ test("KYB-706 AC5: removing a server allowed from the panel leaves no mcp:<id> i
   );
 });
 
-test("KYB-706: a card's Never is said on the row, and ticking the box replaces it with always", async () => {
+test("KYB-706: a card's Never reads Never in the row's dropdown, and choosing Always replaces it with always", async () => {
   writeFileSync(relay.permsPath, JSON.stringify({ [KEY]: "never" }), "utf8");
   await withPanel(async (host) => {
-    const r = dom.row(host, NAME);
-    assert.ok(dom.text(r).includes("Agents were refused on a card."), `the row does not say so: ${dom.text(r)}`);
-    assert.equal(rowBox(host).checked, false);
-    await dom.click(rowBox(host));
-    assert.equal(rowBox(host).checked, true);
-    assert.ok(!dom.text(dom.row(host, NAME)).includes("refused"), "the refusal is still said after ticking");
+    assert.equal(rowGrant(host).value, "never", "a stored never does not read Never");
+    await dom.choose(rowGrant(host), "always");
+    assert.equal(rowGrant(host).value, "always");
   });
   assert.equal(relay.grants()[KEY], "always");
 });
 
-test("KYB-706: over a damaged config no grant box is shown, and the grants channel refuses", async () => {
+test("KYB-706: over a damaged config no grant dropdown is shown, and the grants channel refuses", async () => {
   writeFileSync(relay.configPath, '{"servers":[{"id":"kyb706"', "utf8");
   await withPanel(async (host) => {
     assert.ok(dom.text(host).includes("damaged and can’t be read"), "precondition: not the damaged-config screen");
-    assert.equal(boxIn(host), undefined, "a grant box is shown over a list that cannot be read");
+    assert.equal(grantIn(host), undefined, "a grant dropdown is shown over a list that cannot be read");
   });
   assert.deepEqual(relay.rawInvoke("studio:mcpServerGrants"), { ok: false, reason: "unreadable" });
 });
@@ -285,8 +286,8 @@ const REFUSED = [
   ["an empty id", { id: "", value: "always" }],
   ["an id that is not a string", { id: ["kyb706"], value: "always" }],
   ["an id of __proto__", { id: "__proto__", value: "always" }],
-  ["the value never", { id: "kyb706", value: "never" }],
   ["the value ALWAYS", { id: "kyb706", value: "ALWAYS" }],
+  ["the value NEVER", { id: "kyb706", value: "NEVER" }],
   ["the value 'always '", { id: "kyb706", value: "always " }],
   ["the value true", { id: "kyb706", value: true }],
   ["no value", { id: "kyb706" }],
@@ -321,7 +322,7 @@ test("KYB-706 AC6: over a damaged config a set is refused, and local-permissions
   assert.equal(readFileSync(relay.permsPath, "utf8"), before);
 });
 
-test("KYB-706 AC6: a stored id with always or ask is accepted, under mcp:<id>, and other grants are kept", () => {
+test("KYB-706 AC6: a stored id with always, ask or never is accepted, under mcp:<id>, and other grants are kept", () => {
   writeFileSync(relay.permsPath, JSON.stringify({ "run-command": "always", "mcp:other": "never" }), "utf8");
   assert.deepEqual(relay.rawInvoke("studio:setMcpServerGrant", { id: "kyb706", value: "always" }), {
     ok: true,
@@ -330,4 +331,10 @@ test("KYB-706 AC6: a stored id with always or ask is accepted, under mcp:<id>, a
   assert.deepEqual(relay.grants(), { "run-command": "always", "mcp:other": "never", [KEY]: "always" });
   assert.equal(relay.rawInvoke("studio:setMcpServerGrant", { id: "kyb706", value: "ask" }).ok, true);
   assert.equal(relay.grants()[KEY], "ask");
+  // Accepted since KYB-711, which reversed KYB-706's refusal of never.
+  assert.deepEqual(relay.rawInvoke("studio:setMcpServerGrant", { id: "kyb706", value: "never" }), {
+    ok: true,
+    grants: [{ id: "kyb706", value: "never" }],
+  });
+  assert.deepEqual(relay.grants(), { "run-command": "always", "mcp:other": "never", [KEY]: "never" });
 });

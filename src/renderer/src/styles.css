@@ -1454,7 +1454,9 @@ input, textarea { font: inherit; color: inherit; }
    status slot rather than in it, so it stays on a row that is off or showing a
    result. */
 .pl__held { font-size: var(--fs-xs); color: var(--ink-tertiary); margin-top: 3px; }
-/* The agent grant's box on a local MCP row and in its form (KYB-706). */
+/* The agent grant's dropdown on a local MCP row and in its form (KYB-706, KYB-711). */
 .pl__grant { display: flex; align-items: center; gap: 6px; font-size: var(--fs-xs); color: var(--ink-secondary); margin-top: 4px; cursor: pointer; }
+.pl__grant select { font: inherit; color: var(--ink); }
+.pl__grant select:disabled { color: var(--ink-tertiary); cursor: default; }
 /* What the local add and edit forms say while the credential store is unavailable. */
 .pl__notice { font-size: var(--fs-sm); color: var(--ink-secondary); margin-bottom: 8px; }

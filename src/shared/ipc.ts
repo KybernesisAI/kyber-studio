@@ -458,11 +458,11 @@ export interface StudioApi {
   /** Whether agents may start and use each stored local server without a card (KYB-706). */
   mcpServerGrants(): Promise<McpServerGrantsResult>;
   /**
-   * Allow agents to start and use one stored local server without a card, or
-   * set it back to Ask. Main refuses an id that is not stored and any other
-   * value, and then writes nothing.
+   * Set one stored local server's agent grant: Always (no card), Ask (a card
+   * each time) or Never (refused with no card). Main refuses an id that is not
+   * stored and any other value, and then writes nothing.
    */
-  setMcpServerGrant(input: { id: string; value: "always" | "ask" }): Promise<McpServerGrantsResult>;
+  setMcpServerGrant(input: { id: string; value: LocalPermission }): Promise<McpServerGrantsResult>;
   /** Write the local servers, each `env` sent as pairs: see {@link EnvPairs}. */
   saveMcpServers(
     servers: LocalMcpServerOnWire[],
