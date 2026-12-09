@@ -326,8 +326,8 @@ const BASHRC_LINE = `KYB-708-BASHRC-w4k9 ${BASHRC_URL}`;
  * Run `fn` under `/bin/bash` with `HOME` holding an empty `.bash_profile` and
  * a `.bashrc` that writes `BASHRC_LINE` to stderr, and with `SHLVL` removed.
  *
- * A non-login `bash -c` whose stdin is a socket reads `.bashrc` when `SHLVL`
- * is unset or below 2. A terminal or CI runner sets it, which is why the
+ * A non-login `bash -c` whose stdin is a socket reads `.bashrc` when the
+ * `SHLVL` it inherits is unset or 0. A terminal or CI runner sets it, which is why the
  * other tests never saw this; an app started from a desktop session may not.
  * The `.bash_profile` exists so that bash reads it rather than `.profile`,
  * and is empty so that every line in the log after the marker is either the

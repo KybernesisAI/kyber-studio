@@ -143,9 +143,13 @@ export interface McpServerInvocation extends ShellInvocation {
  *   server stops it as it did before. `eval "$1"` was measured leaving the
  *   server running under bash after SIGTERM, because bash stayed as its parent;
  * - `${BASH_VERSION:+--norc}` passes `--norc` to bash, and expands to nothing
- *   in every other shell. A non-login `bash -c` reads `~/.bashrc` when its
- *   stdin is a socket and `SHLVL` is unset or below 2, because it then thinks
- *   rshd or sshd started it. Node's stdin pipe is a socket, and an app started
+ *   in every other shell unless `BASH_VERSION` is exported into the
+ *   environment it inherits. bash never exports it; if something else did,
+ *   dash, zsh and mksh would refuse `--norc` and the server would fail to
+ *   start, with the shell's error shown by Check again. A non-login `bash -c`
+ *   reads `~/.bashrc` when its stdin is a socket and the `SHLVL` it inherits
+ *   is unset or 0 (bash adds one, then checks for below 2), because it then
+ *   thinks rshd or sshd started it. Node's stdin pipe is a socket, and an app started
  *   from a desktop session may have no `SHLVL`, so without `--norc` a
  *   `.bashrc` line would arrive after the marker and be shown as the server's.
  *   A login shell never reads `.bashrc` itself, so the plain `bash -lc` form
