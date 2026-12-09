@@ -141,10 +141,26 @@ export interface McpServerInvocation extends ShellInvocation {
  *   the reason `-l` is used at all;
  * - `exec` keeps the process we hold as the server's shell, so stopping a
  *   server stops it as it did before. `eval "$1"` was measured leaving the
- *   server running under bash after SIGTERM, because bash stayed as its parent.
+ *   server running under bash after SIGTERM, because bash stayed as its parent;
+ * - `${BASH_VERSION:+--norc}` passes `--norc` to bash, and expands to nothing
+ *   in every other shell. A non-login `bash -c` reads `~/.bashrc` when its
+ *   stdin is a socket and `SHLVL` is unset or below 2, because it then thinks
+ *   rshd or sshd started it. Node's stdin pipe is a socket, and an app started
+ *   from a desktop session may have no `SHLVL`, so without `--norc` a
+ *   `.bashrc` line would arrive after the marker and be shown as the server's.
+ *   A login shell never reads `.bashrc` itself, so the plain `bash -lc` form
+ *   never did either.
  *
- * What it costs: the command line can no longer call a function the profile
- * defines, or read a variable the profile sets without exporting it.
+ * What it costs:
+ *
+ * - the command line can no longer call a function the profile defines, or
+ *   read a variable the profile sets without exporting it;
+ * - `BASH_ENV` (bash) and `~/.zshenv` (zsh) now run twice per start, once
+ *   before the marker and once after it, in the shell the script execs. What
+ *   they print after the marker is still shown as the server's, as it was
+ *   before the marker existed;
+ * - `$1` is set while the profile runs, so a profile that runs a top-level
+ *   `set --` or `shift` changes the command that runs.
  *
  * The marker is put into the script as text rather than passed in the
  * environment, which the server would inherit. That is only safe because the
@@ -165,7 +181,7 @@ export function mcpServerInvocation(commandLine: string, marker: string): McpSer
   // Interpolated into shell text below, so anything but this alphabet would be
   // a quoting bug. It never happens with the caller's markers; this is a guard.
   if (!/^[A-Za-z0-9-]+$/.test(marker)) throw new Error("A shell marker must be letters, digits and hyphens.");
-  const script = `printf '\\n%s\\n' ${marker} >&2; exec "$0" -c "$1"`;
+  const script = `printf '\\n%s\\n' ${marker} >&2; exec "$0" \${BASH_VERSION:+--norc} -c "$1"`;
   return { file: shell, args: ["-lc", script, shell, commandLine], marker };
 }
 

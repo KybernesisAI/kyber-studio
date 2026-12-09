@@ -12,7 +12,8 @@ import { join } from "node:path";
  * noisy profile the way a person's machine does: `HOME` points at a temporary
  * folder holding a `.profile` (bash, sh) or `.zprofile` (zsh) that writes to
  * stderr, and `ensure` passes `process.env` to the child. Bash reads
- * `.bash_profile` before `.profile`, so none is created.
+ * `.bash_profile` before `.profile`, so none is created, except by AC11, which
+ * needs bash to read a silent one and a noisy `.bashrc`.
  *
  * Everything is driven through real children and the public functions the
  * panel and the relay call: `testServer`, `authenticate`, `serverStatus`,
@@ -315,3 +316,62 @@ for (const shell of AC10_SHELLS) {
     }
   });
 }
+
+// ── AC11: bash does not read ~/.bashrc after the marker ─────────────────────
+
+const BASHRC_URL = "https://bashrc.example.test/kyb-708-w4k9";
+const BASHRC_LINE = `KYB-708-BASHRC-w4k9 ${BASHRC_URL}`;
+
+/**
+ * Run `fn` under `/bin/bash` with `HOME` holding an empty `.bash_profile` and
+ * a `.bashrc` that writes `BASHRC_LINE` to stderr, and with `SHLVL` removed.
+ *
+ * A non-login `bash -c` whose stdin is a socket reads `.bashrc` when `SHLVL`
+ * is unset or below 2. A terminal or CI runner sets it, which is why the
+ * other tests never saw this; an app started from a desktop session may not.
+ * The `.bash_profile` exists so that bash reads it rather than `.profile`,
+ * and is empty so that every line in the log after the marker is either the
+ * server's or `.bashrc`'s.
+ */
+async function withBashrc(fn) {
+  const home = join(dir, `home-${++homes}`);
+  mkdirSync(home);
+  writeFileSync(join(home, ".bash_profile"), "");
+  writeFileSync(join(home, ".bashrc"), say(BASHRC_LINE));
+  const keys = ["HOME", "SHELL", "SHLVL"];
+  const saved = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
+  const had = Object.fromEntries(keys.map((key) => [key, key in process.env]));
+  process.env.HOME = home;
+  process.env.SHELL = "/bin/bash";
+  delete process.env.SHLVL;
+  try {
+    return await fn();
+  } finally {
+    for (const key of keys) {
+      if (had[key]) process.env[key] = saved[key];
+      else delete process.env[key];
+    }
+  }
+}
+
+test("KYB-708 AC11 (bash, no SHLVL): a silent server still falls back to the sentence, with no .bashrc line", { skip: posixOnly }, async () => {
+  await withBashrc(async () => {
+    const checked = await testServer("silent");
+    assertAbsent(checked.error ?? "", [BASHRC_LINE, BASHRC_URL, "KYB-708-BASHRC", MARKER_PREFIX], "Check again");
+    assert.equal(checked.error, "Silent Server exited (3) before answering.");
+  });
+});
+
+test("KYB-708 AC11 (bash, no SHLVL): Connect opens the server's sign-in link, and the log has no .bashrc line", { skip: posixOnly }, async () => {
+  await withBashrc(async () => {
+    try {
+      const connect = await authenticate("sign-in");
+      const shown = serverStatus("sign-in").log.join("\n");
+      assertAbsent(shown, [BASHRC_LINE, BASHRC_URL, "KYB-708-BASHRC", MARKER_PREFIX], "the serverStatus log");
+      assert.equal(connect.signInUrl, SERVER_URL, `Connect returned ${JSON.stringify(connect)}`);
+      assert.equal(shown.includes(SERVER_URL), true, `serverStatus log: ${shown}`);
+    } finally {
+      stopAll();
+    }
+  });
+});

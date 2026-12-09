@@ -155,7 +155,7 @@ test("inner characters are never escaped, on either platform", () => {
 // ── mcpServerInvocation (KYB-708) ───────────────────────────────────────────
 
 const MARKER = "KYB-SHELL-READY-0123456789abcdef0123456789abcdef";
-const MARKER_SCRIPT = `printf '\\n%s\\n' ${MARKER} >&2; exec "$0" -c "$1"`;
+const MARKER_SCRIPT = `printf '\\n%s\\n' ${MARKER} >&2; exec "$0" \${BASH_VERSION:+--norc} -c "$1"`;
 
 test("KYB-708 AC7: an allow-listed shell gets the marker script, with the command line as data", () => {
   // A line full of shell syntax, so that a script which contained it would be

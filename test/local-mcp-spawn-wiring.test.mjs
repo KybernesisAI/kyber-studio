@@ -140,7 +140,7 @@ test("an MCP server on POSIX starts through a login shell, with the line last", 
   // still exactly what the config holds.
   assert.equal(child.args.length, 4);
   assert.equal(child.args[0], "-lc");
-  assert.match(child.args[1], /^printf '\\n%s\\n' KYB-SHELL-READY-[0-9a-f]{32} >&2; exec "\$0" -c "\$1"$/);
+  assert.match(child.args[1], /^printf '\\n%s\\n' KYB-SHELL-READY-[0-9a-f]{32} >&2; exec "\$0" \$\{BASH_VERSION:\+--norc\} -c "\$1"$/);
   assert.equal(child.args[2], "/bin/bash");
   assert.equal(child.args.at(-1), "npx -y probe-mcp");
 });
