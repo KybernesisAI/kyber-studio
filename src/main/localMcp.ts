@@ -48,6 +48,8 @@ interface Running {
   buffer: string;
   /** Recent stderr, which is where MCP servers say what is wrong. */
   log: string[];
+  /** stderr after its last newline, not yet a line. */
+  partial: string;
   /** In-flight JSON-RPC calls, by id. */
   pending: Map<number, { resolve(value: unknown): void; reject(error: Error): void }>;
   nextId: number;
@@ -57,6 +59,29 @@ interface Running {
 }
 
 const running = new Map<string, Running>();
+
+/**
+ * The most of one stderr line that is kept, in characters.
+ *
+ * A line is held until its newline arrives, and a server that never sends one
+ * (progress written with `\r`, or a stuck loop) would otherwise grow it without
+ * limit. Before KYB-709 each entry was one pipe read, and a read is at most
+ * 64 KiB, so this keeps the bound the log already had. The head is kept, not
+ * the tail, because the start of a line is what usually says what went wrong.
+ */
+const STDERR_LINE_LIMIT = 64 * 1024;
+
+/**
+ * `held + more`, cut to its first STDERR_LINE_LIMIT characters.
+ *
+ * Once `held` is full nothing more is joined to it, so a line that never ends
+ * costs no more per read than the read itself, however long it has run.
+ */
+function lineHead(held: string, more: string): string {
+  if (held.length >= STDERR_LINE_LIMIT) return held;
+  const line = held + more;
+  return line.length > STDERR_LINE_LIMIT ? line.slice(0, STDERR_LINE_LIMIT) : line;
+}
 
 function configPath(): string {
   const dir = app.getPath("userData");
@@ -1055,6 +1080,7 @@ function ensure(server: LocalMcpServer): Running {
     child,
     buffer: "",
     log: [],
+    partial: "",
     pending: new Map(),
     nextId: 1,
     startedAt: Date.now(),
@@ -1115,8 +1141,14 @@ function ensure(server: LocalMcpServer): Running {
   // two parts, across several reads; splitting each read on its own made one
   // line into several entries, and since the person is shown only the last
   // two, a 200 KB line lost its start and showed two fragments of padding
-  // (KYB-709). Whatever follows the last newline waits here for the rest.
-  let stderrBuffer = "";
+  // (KYB-709). Whatever follows the last newline waits in `state.partial` for
+  // the rest, where `serverStatus` can still see it: a server that prints a
+  // sign-in link with no newline and then waits for the person is the case
+  // that matters most.
+  //
+  // Only the new text is searched for newlines. Searching the held line again
+  // on every read made a long line with no newline cost time in proportion to
+  // its length on each read, on the main process.
   const keepLine = (line: string): void => {
     const trimmed = line.trim();
     if (!trimmed) return;
@@ -1124,13 +1156,16 @@ function ensure(server: LocalMcpServer): Running {
     if (state.log.length > 40) state.log.shift();
   };
   child.stderr.on("data", (chunk: Buffer) => {
-    stderrBuffer += stderrText.write(chunk);
-    let newline = stderrBuffer.indexOf("\n");
+    const text = stderrText.write(chunk);
+    let start = 0;
+    let newline = text.indexOf("\n");
     while (newline !== -1) {
-      keepLine(stderrBuffer.slice(0, newline));
-      stderrBuffer = stderrBuffer.slice(newline + 1);
-      newline = stderrBuffer.indexOf("\n");
+      keepLine(lineHead(state.partial, text.slice(start, newline)));
+      state.partial = "";
+      start = newline + 1;
+      newline = text.indexOf("\n", start);
     }
+    state.partial = lineHead(state.partial, text.slice(start));
   });
 
   // A command that cannot start at all — ENOENT, no permission — emits this and
@@ -1158,9 +1193,8 @@ function ensure(server: LocalMcpServer): Running {
     // last words with no trailing newline and exit, and with a buffer that
     // text would otherwise never become a line. The decoder may also still
     // hold the start of a character that never completed.
-    stderrBuffer += stderrText.end();
-    keepLine(stderrBuffer);
-    stderrBuffer = "";
+    keepLine(lineHead(state.partial, stderrText.end()));
+    state.partial = "";
     state.ready = undefined;
     // A server that exits during startup has usually said why on stderr — and
     // has certainly not answered the call that started it.
@@ -1311,11 +1345,17 @@ export function serverStatus(id: string): {
 
   const state = running.get(id);
   if (!state) return { running: false, log: [], ...(credentials ? { credentials } : {}) };
-  const joined = state.log.join(" ");
+  // The line still waiting for its newline is shown as the last entry, but
+  // not stored as one, because the next read may extend it. A server that
+  // prints its sign-in link with no newline and then waits would otherwise
+  // show nothing, and Connect would say it offers no sign-in step.
+  const partial = state.partial.trim();
+  const log = partial ? [...state.log, partial] : state.log;
+  const joined = log.join(" ");
   const url = /https?:\/\/[^\s"']+/.exec(joined)?.[0];
   return {
     running: !state.child.killed,
-    log: state.log.slice(-12),
+    log: log.slice(-12),
     ...(url ? { signInUrl: url } : {}),
     ...(credentials ? { credentials } : {}),
   };
