@@ -1426,17 +1426,18 @@ function AddLocalServer({
   /** The names of every stored server but the one being edited (KYB-701). */
   otherNames: readonly string[];
   /**
-   * The server's agent grant, which the dropdown starts at (KYB-706, KYB-711):
-   * the stored one when editing, Ask when adding. `null` when the grants are
-   * not known, and then no dropdown is shown.
+   * The server's stored agent grant, live (KYB-706, KYB-711): the stored one
+   * when editing, Ask when adding. The dropdown follows it until touched.
+   * `null` when the grants are not known, and then no dropdown is shown and
+   * nothing is sent, as on the rows.
    */
   grant: LocalPermission | null;
   /** "Use local services" in Settings is Never: the dropdown is disabled and nothing is sent (KYB-711). */
   servicesNever: boolean;
   /**
-   * `grant` is the dropdown when the person changed it, and `undefined` when
-   * not, so an untouched dropdown leaves the stored grant, and Ask on a new
-   * server writes nothing.
+   * `grant` is the dropdown's value when the person touched it and it differs
+   * from the stored grant, and `undefined` otherwise, so an untouched
+   * dropdown leaves the stored grant, and Ask on a new server writes nothing.
    */
   onAdd(server: LocalMcpServer, grant?: LocalPermission): Promise<void>;
   onCancel(): void;
@@ -1450,9 +1451,6 @@ function AddLocalServer({
   // field filled with one would throw on Save, and Edit is how a person would
   // put a bad hand-edit right (KYB-690).
   const [folder, setFolder] = useState(typeof initial?.cwd === "string" ? initial.cwd : "");
-  // Whether the grants were known when the form opened, which decides
-  // whether it shows the dropdown at all.
-  const [openedWith] = useState(grant);
   // Until the person touches the dropdown, it follows the live `grant`, so a
   // value changed on the row while the form is open shows here, and Save
   // sends nothing. Once touched, Save sends what it shows if that differs
@@ -1810,7 +1808,7 @@ function AddLocalServer({
           </>
         )}
       </div>
-      {openedWith !== null ? (
+      {grant !== null ? (
         <div style={{ marginBottom: 10 }}>
           {servicesNever ? <div className="pl__held">{SERVICES_NEVER_NOTE}</div> : null}
           <GrantDropdown

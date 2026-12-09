@@ -239,6 +239,33 @@ test("KYB-711 AC6: choosing Always on the edit form and saving stores always", a
   assert.equal(relay.grants()[KEY], "always", `after Save: ${JSON.stringify(relay.grants())}`);
 });
 
+test("KYB-711 AC6: when the grants can no longer be read while the edit form is open, the form shows no dropdown, and Save leaves the stored grant", async () => {
+  givenPerms({ [KEY]: "always" });
+  let grantsFail = false;
+  const api = joinedApi();
+  const realGrants = api.mcpServerGrants;
+  api.mcpServerGrants = async () => {
+    if (grantsFail) throw new Error("KYB-711 test: the grants read fails");
+    return realGrants();
+  };
+  const mounted = await dom.mount(api);
+  try {
+    const host = mounted.host;
+    await dom.menu(host, NAME, "Edit");
+    assert.equal(formGrant(host).value, "always", "precondition: the edit form does not read Always");
+    grantsFail = true;
+    // Turning the server off saves, and every save reads the grants again.
+    await dom.menu(host, NAME, "Turn off");
+    assert.equal(Boolean(grantIn(dom.row(host, NAME))), false, "precondition: the row still shows a dropdown with the grants unknown");
+    assert.ok(dom.form(host), "precondition: the edit form closed");
+    assert.equal(Boolean(grantIn(dom.form(host))), false, "the form shows a dropdown while the grants are unknown");
+    await submit(host, "Save");
+  } finally {
+    await mounted.unmount();
+  }
+  assert.equal(relay.grants()[KEY], "always", `after Save: ${JSON.stringify(relay.grants())}`);
+});
+
 // ---- AC7: the forms say when Settings is at Never -----------------------------------
 
 test("KYB-711 AC7: with local-mcp = never, the add form shows the sentence and a disabled dropdown at Ask, and the server added gets no grant", async () => {
