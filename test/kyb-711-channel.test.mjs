@@ -22,8 +22,12 @@ const set = (input) => relay.rawInvoke("studio:setMcpServerGrant", input);
 
 // ---- accepted ------------------------------------------------------------------------
 
-for (const value of ["never", "always", "ask"]) {
-  test(`KYB-711 AC2: studio:setMcpServerGrant accepts ${value} for a stored id, under mcp:<id>, and keeps other entries`, () => {
+for (const [value, label] of [
+  ["never", "AC2"],
+  ["always", "control"],
+  ["ask", "control"],
+]) {
+  test(`KYB-711 ${label}: studio:setMcpServerGrant accepts ${value} for a stored id, under mcp:<id>, and keeps other entries`, () => {
     writeFileSync(relay.permsPath, JSON.stringify({ "local-mcp": "ask", "mcp:other": "always" }), "utf8");
     assert.deepEqual(set({ id: relay.SERVER_ID, value }), { ok: true, grants: [{ id: relay.SERVER_ID, value }] });
     assert.deepEqual(relay.grants(), { "local-mcp": "ask", "mcp:other": "always", [KEY]: value });

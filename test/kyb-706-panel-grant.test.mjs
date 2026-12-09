@@ -25,7 +25,7 @@ const dom = await import("./helpers/mcp-form-dom.mjs");
 const KEY = `mcp:${relay.SERVER_ID}`;
 const NAME = "KYB 706 fixture";
 /** The accessible name of the grant's dropdown (KYB-711). */
-const LABEL = "Agents may use this server";
+const LABEL = "Agent access";
 
 beforeEach(() => relay.reset());
 

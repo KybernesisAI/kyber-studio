@@ -22,7 +22,7 @@ const dom = await import("./helpers/mcp-form-dom.mjs");
 
 const KEY = `mcp:${relay.SERVER_ID}`;
 const NAME = "KYB 706 fixture";
-const LABEL = "Agents may use this server";
+const LABEL = "Agent access";
 const OLD_LABEL = "Allow agents to start and use this server";
 const SENTENCE = "Use local services is set to Never in Settings, so agents can't use this server.";
 
@@ -188,7 +188,7 @@ test("KYB-711 AC5: Add with Always chosen and then Ask chosen again stores no mc
   assert.equal(Object.hasOwn(relay.grants(), "mcp:added-back-at-ask"), false, `after Add: ${JSON.stringify(relay.grants())}`);
 });
 
-// ---- AC6: an untouched edit leaves the grant ----------------------------------------
+// ---- AC6: the edit form saves what it shows -------------------------------------------
 
 test("KYB-711 AC6: Save on the edit form of a server at never, with the dropdown untouched, leaves never stored", async () => {
   givenPerms({ [KEY]: "never" });
@@ -206,9 +206,26 @@ test("KYB-711 AC6: the row changed to Always while the edit form is open, then S
     assert.equal(formGrant(host).value, "ask", "precondition: the edit form does not read Ask with no grant stored");
     await dom.choose(rowGrant(host), "always");
     assert.equal(relay.grants()[KEY], "always", "precondition: choosing Always on the row stored nothing");
+    assert.equal(formGrant(host).value, "always", "the untouched edit form does not show the row's new value");
     await submit(host, "Save");
   });
   assert.equal(relay.grants()[KEY], "always", `an untouched form wrote its own value over the row's: ${JSON.stringify(relay.grants())}`);
+});
+
+test("KYB-711 AC6: a server at never whose row is changed to Always while its edit form is open, then Always and Never chosen in the form and saved, stores never", async () => {
+  givenPerms({ [KEY]: "never" });
+  await withPanel(async (host) => {
+    await dom.menu(host, NAME, "Edit");
+    assert.equal(formGrant(host).value, "never", "precondition: the edit form does not read Never");
+    await dom.choose(rowGrant(host), "always");
+    assert.equal(relay.grants()[KEY], "always", "precondition: choosing Always on the row stored nothing");
+    await dom.choose(formGrant(host), "always");
+    await dom.choose(formGrant(host), "never");
+    assert.equal(formGrant(host).value, "never", "precondition: the form does not show Never");
+    await submit(host, "Save");
+    assert.equal(rowGrant(host).value, "never", "the row does not read what the form showed at Save");
+  });
+  assert.equal(relay.grants()[KEY], "never", `the form showed Never at Save, but stored: ${JSON.stringify(relay.grants())}`);
 });
 
 test("KYB-711 AC6: choosing Always on the edit form and saving stores always", async () => {

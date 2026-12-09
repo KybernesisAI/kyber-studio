@@ -41,7 +41,7 @@ const localRow = (id: string): string => `local:${id}`;
  * The name of the agent grant's dropdown, on a row and in the add and edit
  * form: Ask, Always or Never, the `mcp:<id>` record (KYB-706, KYB-711).
  */
-const GRANT_LABEL = "Agents may use this server";
+const GRANT_LABEL = "Agent access";
 
 /** The choices in the grant's dropdown, in the order the Settings rows use. */
 const GRANT_CHOICES: readonly { value: LocalPermission; label: string }[] = [
@@ -938,7 +938,9 @@ function McpTab({ agent, query }: { agent: string; query: string }): ReactNode {
                     <GrantDropdown
                       value={grants.get(s.id) ?? "ask"}
                       disabled={servicesNever}
-                      onChange={(value) => void setGrant(s.id, value)}
+                      // Disabled while Settings is at Never; ignored then too,
+                      // as the form does, so the two paths match (KYB-711).
+                      onChange={(value) => (servicesNever ? undefined : void setGrant(s.id, value))}
                     />
                     {grantFailed.has(s.id) ? <div className="pl__held">{ROW_FAILED_MESSAGE}</div> : null}
                   </>
@@ -1448,12 +1450,17 @@ function AddLocalServer({
   // field filled with one would throw on Save, and Edit is how a person would
   // put a bad hand-edit right (KYB-690).
   const [folder, setFolder] = useState(typeof initial?.cwd === "string" ? initial.cwd : "");
-  // What the dropdown was when the form opened, kept: an untouched dropdown
-  // sends nothing. Comparing against the live `grant` prop instead wrote a
-  // stale grant back, because the row's own dropdown stays usable while the
-  // form is open.
+  // Whether the grants were known when the form opened, which decides
+  // whether it shows the dropdown at all.
   const [openedWith] = useState(grant);
+  // Until the person touches the dropdown, it follows the live `grant`, so a
+  // value changed on the row while the form is open shows here, and Save
+  // sends nothing. Once touched, Save sends what it shows if that differs
+  // from the stored grant. Comparing with the value at opening instead let
+  // the form show one value while another stayed stored (KYB-711).
+  const [touched, setTouched] = useState(false);
   const [chosen, setChosen] = useState<LocalPermission>(grant ?? "ask");
+  const shownGrant: LocalPermission = touched ? chosen : grant ?? "ask";
   const [stored, setStored] = useState<StoredEnv[]>(() =>
     Object.entries(initial?.env ?? {}).map(([key, sealed]) => ({ key, sealed, typed: "", shown: false })),
   );
@@ -1657,7 +1664,7 @@ function AddLocalServer({
       },
       // Nothing while Settings is at Never: the dropdown is disabled then, and
       // a server added gets no grant (KYB-711).
-      openedWith !== null && !servicesNever && chosen !== openedWith ? chosen : undefined,
+      grant !== null && !servicesNever && touched && chosen !== grant ? chosen : undefined,
     );
   };
 
@@ -1806,7 +1813,14 @@ function AddLocalServer({
       {openedWith !== null ? (
         <div style={{ marginBottom: 10 }}>
           {servicesNever ? <div className="pl__held">{SERVICES_NEVER_NOTE}</div> : null}
-          <GrantDropdown value={chosen} disabled={servicesNever} onChange={setChosen} />
+          <GrantDropdown
+            value={shownGrant}
+            disabled={servicesNever}
+            onChange={(value) => {
+              setChosen(value);
+              setTouched(true);
+            }}
+          />
         </div>
       ) : null}
       <div className="ask__options">

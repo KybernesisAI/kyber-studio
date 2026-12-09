@@ -1,6 +1,6 @@
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { rmSync, writeFileSync } from "node:fs";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { relayHarness } from "./helpers/relay-harness.mjs";
 import { contextBridgeCopy } from "./helpers/context-bridge.mjs";
@@ -27,7 +27,7 @@ const dom = await import("./helpers/mcp-form-dom.mjs");
 
 const KEY = `mcp:${relay.SERVER_ID}`;
 const NAME = "KYB 706 fixture";
-const LABEL = "Agents may use this server";
+const LABEL = "Agent access";
 const OLD_LABEL = "Allow agents to start and use this server";
 const SENTENCE = "Use local services is set to Never in Settings, so agents can't use this server.";
 
@@ -239,6 +239,16 @@ test("KYB-711 AC7: with local-mcp = never, every server row shows the sentence a
   // The row is enforced in main whatever the grant says.
   await deniedWithoutCard(LIST, "tools/list with the row at Never");
   relay.notStarted("tools/list with the row at Never");
+});
+
+test("KYB-711 AC7: with local-mcp = never, a change event that reaches the disabled row dropdown writes nothing", async () => {
+  givenPerms({ "local-mcp": "never", [KEY]: "ask" });
+  const before = readFileSync(relay.permsPath);
+  await withPanel(async (host) => {
+    assert.equal(rowGrant(host).disabled, true, "precondition: the row's dropdown is not disabled");
+    await dom.choose(rowGrant(host), "always");
+  });
+  assert.deepEqual(readFileSync(relay.permsPath), before, `the disabled row wrote: ${JSON.stringify(relay.grants())}`);
 });
 
 for (const row of ["ask", "always"]) {
