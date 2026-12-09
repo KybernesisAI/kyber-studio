@@ -3,6 +3,7 @@ import { killTree, shellInvocation } from "./platformShell";
 import { existsSync, mkdirSync, readFileSync, renameSync } from "node:fs";
 import { stat } from "node:fs/promises";
 import { join } from "node:path";
+import { StringDecoder } from "node:string_decoder";
 import { app, safeStorage } from "electron";
 import { writeAtomic } from "./atomicWrite";
 import { isCredentialStoreAvailable, selectedStorageBackend } from "./credentialStorage";
@@ -1067,8 +1068,17 @@ function ensure(server: LocalMcpServer): Running {
   // A child that stays alive after a failed write is bounded by `send`'s timeouts.
   child.stdin.on("error", () => {});
 
+  // One decoder per pipe per child, because a pipe delivers bytes, not
+  // characters. Decoding each chunk on its own turns a multibyte character
+  // that falls on a chunk boundary into two replacement characters, and on
+  // stdout that is still valid JSON: the tool's result is silently changed
+  // rather than rejected (KYB-709). A decoder holds the partial bytes back
+  // until the rest arrives.
+  const stdoutText = new StringDecoder("utf8");
+  const stderrText = new StringDecoder("utf8");
+
   child.stdout.on("data", (chunk: Buffer) => {
-    state.buffer += chunk.toString("utf8");
+    state.buffer += stdoutText.write(chunk);
     let newline = state.buffer.indexOf("\n");
     while (newline !== -1) {
       const line = state.buffer.slice(0, newline).trim();
@@ -1100,12 +1110,26 @@ function ensure(server: LocalMcpServer): Running {
   //
   // Kept in memory only, and never sent to the agent: these lines routinely
   // contain connection strings.
+  //
+  // Line-buffered, as stdout is. A pipe splits a long line, or one written in
+  // two parts, across several reads; splitting each read on its own made one
+  // line into several entries, and since the person is shown only the last
+  // two, a 200 KB line lost its start and showed two fragments of padding
+  // (KYB-709). Whatever follows the last newline waits here for the rest.
+  let stderrBuffer = "";
+  const keepLine = (line: string): void => {
+    const trimmed = line.trim();
+    if (!trimmed) return;
+    state.log.push(trimmed);
+    if (state.log.length > 40) state.log.shift();
+  };
   child.stderr.on("data", (chunk: Buffer) => {
-    for (const line of chunk.toString("utf8").split("\n")) {
-      const trimmed = line.trim();
-      if (!trimmed) continue;
-      state.log.push(trimmed);
-      if (state.log.length > 40) state.log.shift();
+    stderrBuffer += stderrText.write(chunk);
+    let newline = stderrBuffer.indexOf("\n");
+    while (newline !== -1) {
+      keepLine(stderrBuffer.slice(0, newline));
+      stderrBuffer = stderrBuffer.slice(newline + 1);
+      newline = stderrBuffer.indexOf("\n");
     }
   });
 
@@ -1130,6 +1154,13 @@ function ensure(server: LocalMcpServer): Running {
   });
 
   child.on("exit", (code) => {
+    // Flushed first, before anything reads the log. A server may write its
+    // last words with no trailing newline and exit, and with a buffer that
+    // text would otherwise never become a line. The decoder may also still
+    // hold the start of a character that never completed.
+    stderrBuffer += stderrText.end();
+    keepLine(stderrBuffer);
+    stderrBuffer = "";
     state.ready = undefined;
     // A server that exits during startup has usually said why on stderr — and
     // has certainly not answered the call that started it.

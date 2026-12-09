@@ -78,6 +78,24 @@ const LONG_TAIL = "KYB-LONG-TAIL-q7v2";
 const LONG = `${LONG_HEAD}${"x".repeat(6_000)}${LONG_MIDDLE}${"y".repeat(6_000)}${LONG_TAIL}`;
 const BARE = "KYB-NO-NEWLINE-q7v2";
 
+// KYB-709 AC2: one stderr line of exactly 200,000 bytes, written in one write.
+// A real pipe hands that to the reader in several chunks (four or five on
+// Linux), which is what splits it; a line that fits in two chunks keeps its
+// head without any fix, so the size is fixed rather than "large". Written by
+// node, by its full path, because a quote-free shell line cannot promise a
+// single write and the login shell's PATH may not have node on it.
+const HUGE_HEAD = "KYB-709-HUGE-HEAD-n5c1";
+const HUGE_MIDDLE = "KYB-709-HUGE-MIDDLE-n5c1";
+const HUGE_TAIL = "KYB-709-HUGE-TAIL-n5c1";
+const HUGE_BYTES = 200_000;
+const hugePad = HUGE_BYTES - HUGE_HEAD.length - HUGE_MIDDLE.length - HUGE_TAIL.length;
+const HUGE = `${HUGE_HEAD}${"h".repeat(Math.floor(hugePad / 2))}${HUGE_MIDDLE}${"t".repeat(Math.ceil(hugePad / 2))}${HUGE_TAIL}`;
+const HUGE_SCRIPT = join(dir, "kyb-709-huge-line.cjs");
+writeFileSync(
+  HUGE_SCRIPT,
+  `process.stderr.write(${JSON.stringify(`${HUGE}\n`)});\nprocess.exitCode = 3;\n`,
+);
+
 // A path that a command names and that does not exist (KYB-703 AC6).
 const MISSING_COMMAND = join(dir, "kyb-ac6-cmd-dir-zq", "kyb-ac6-missing-bin-zq");
 // A working folder that exists and that the server prints (KYB-703 AC6).
@@ -103,6 +121,7 @@ saveServers([
   server("many", "Many Lines", `read x; for n in ${MANY.map((l) => l.slice(9, 11)).join(" ")}; do echo KYB-MANY-$n-q7v2 >&2; done; exit 3`),
   server("long", "Long Line", `read x; echo ${LONG} >&2; exit 3`),
   server("bare", "No Newline", `read x; printf ${BARE} >&2; exit 3`),
+  server("huge", "Huge Line", `read x; ${process.execPath} ${HUGE_SCRIPT}`),
   server("missing-command", "Missing Command", `read x; ${MISSING_COMMAND}`),
   server("missing-command-bare", "Missing Command Bare", MISSING_COMMAND),
   server("prints-folder", "Prints Folder", "read x; pwd >&2; exit 3", { cwd: PRINTED_FOLDER }),
@@ -124,6 +143,8 @@ test("the fixtures were stored as the form stores them", () => {
     [{ command: MISSING_COMMAND, args: [] }],
   );
   assert.deepEqual(stored.find((s) => s.id === "one-line")?.args, ["x;", "echo", LINE_B, ">&2;", "echo", LINE_A, ">&2;", "exit", "3"]);
+  assert.deepEqual(stored.find((s) => s.id === "huge")?.args, ["x;", process.execPath, HUGE_SCRIPT]);
+  assert.equal(Buffer.byteLength(HUGE, "utf8"), HUGE_BYTES, "the KYB-709 AC2 line is not 200,000 bytes");
 });
 
 /** Call a server exactly as the relay does, and return the error and the body it would post. */
@@ -217,6 +238,15 @@ test("KYB-703 AC2: stderr with no newline at all is not relayed", posixOnly, asy
   assertAbsent(JSON.stringify(body), [BARE, "KYB-NO-NEWLINE"], "the relayed body");
 });
 
+test("KYB-703 AC2, KYB-709 AC4: a 200,000-byte line of stderr is not relayed", posixOnly, async () => {
+  const { body } = await relayed("huge");
+  assertAbsent(
+    JSON.stringify(body),
+    [HUGE_HEAD, HUGE_MIDDLE, HUGE_TAIL, "KYB-709-HUGE", "hhhhhhhhhh", "tttttttttt"],
+    "the relayed body",
+  );
+});
+
 test("KYB-703 AC3: the relayed message names the server and says it exited", posixOnly, async () => {
   const { body } = await relayed("one-line");
   assert.equal(body.error.includes("Canary Server One"), true, `no server name in: ${body.error}`);
@@ -229,6 +259,20 @@ test("KYB-703 AC4: Test still shows the server's own last words", posixOnly, asy
   assert.equal(result.ok, false);
   assert.equal(typeof result.error, "string");
   assert.equal(result.error.includes(LINE_A), true, `Test shows: ${result.error}`);
+});
+
+test("KYB-709 AC2: Test shows the start of a 200,000-byte stderr line", posixOnly, async () => {
+  const result = await testServer("huge");
+  assert.equal(result.ok, false);
+  assert.equal(typeof result.error, "string");
+  assert.equal(result.error.includes(HUGE_HEAD), true, `Test shows: ${result.error.slice(0, 120)}`);
+});
+
+test("KYB-709 AC3: Test still shows stderr that ends with no newline", posixOnly, async () => {
+  const result = await testServer("bare");
+  assert.equal(result.ok, false);
+  assert.equal(typeof result.error, "string");
+  assert.equal(result.error.includes(BARE), true, `Test shows: ${result.error}`);
 });
 
 test("KYB-703 AC4: Connect still shows the server's own last words", posixOnly, async () => {
