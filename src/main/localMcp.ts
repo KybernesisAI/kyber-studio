@@ -1,5 +1,5 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { killTree, mcpServerInvocation } from "./platformShell";
+import { killGroup, killTree, mcpServerInvocation } from "./platformShell";
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync } from "node:fs";
 import { stat } from "node:fs/promises";
@@ -56,6 +56,12 @@ interface Running {
    * until it arrives; `undefined` once it has, or when none is expected.
    */
   marker?: string;
+  /**
+   * Whether the child was spawned `detached`, leading its own process group,
+   * which is what lets `stopChild` signal the group (KYB-712). Recorded at the
+   * spawn because only a child spawned that way may be sent a group signal.
+   */
+  ownGroup: boolean;
   /** In-flight JSON-RPC calls, by id. */
   pending: Map<number, { resolve(value: unknown): void; reject(error: Error): void }>;
   nextId: number;
@@ -955,15 +961,28 @@ function sameEntry(a: LocalMcpServer, b: LocalMcpServer | undefined): boolean {
 }
 
 /**
+ * Stop one running server's process. A server spawned leading its own group
+ * (POSIX) is stopped by signalling the group, so the server goes even when the
+ * pid held is the login shell rather than the server (KYB-712); otherwise
+ * (Windows) `killTree` walks the tree from `cmd.exe`. SIGTERM on POSIX;
+ * Windows has no graceful signal, so there `taskkill /F` ends it forcefully.
+ */
+function stopChild(state: Running): void {
+  if (state.ownGroup) killGroup(state.child);
+  else killTree(state.child);
+}
+
+/**
  * Stop one running server. Taken out of `running` first: on Windows the handle
  * is `cmd.exe`, `killTree` signals nothing through it, and `child.killed` stays
  * false, so `ensure` would otherwise go on handing back the stopped process.
+ * A group signal (POSIX) leaves `child.killed` false too, for the same reason.
  */
 function stopServer(id: string): void {
   const state = running.get(id);
   if (!state) return;
   running.delete(id);
-  killTree(state.child);
+  stopChild(state);
 }
 
 /**
@@ -1066,6 +1085,13 @@ function ensure(server: LocalMcpServer): Running {
   // a profile or an earlier process printed can be taken for it (KYB-708).
   // Hex, because `mcpServerInvocation` puts it into shell text unquoted.
   const invocation = mcpServerInvocation(line, `KYB-SHELL-READY-${randomBytes(16).toString("hex")}`);
+  // On POSIX the server leads its own process group, so a stop reaches it
+  // whether or not the login shell handed its pid over (KYB-712). Not on
+  // Windows, where `detached` would open a console window, and where
+  // `taskkill /T` already walks the tree. `detached` also starts a new session,
+  // so the server has no controlling terminal even when Studio runs from one
+  // (`npm run dev`): a profile or server that prompts on `/dev/tty` cannot.
+  const ownGroup = process.platform !== "win32";
   let child: ChildProcessWithoutNullStreams;
   try {
     child = spawn(invocation.file, invocation.args, {
@@ -1073,6 +1099,7 @@ function ensure(server: LocalMcpServer): Running {
       env: { ...process.env, ...env },
       stdio: ["pipe", "pipe", "pipe"],
       windowsVerbatimArguments: invocation.windowsVerbatimArguments,
+      detached: ownGroup,
     }) as ChildProcessWithoutNullStreams;
   } catch (error) {
     // Some failures throw here rather than emitting `error`: a working folder
@@ -1091,6 +1118,7 @@ function ensure(server: LocalMcpServer): Running {
     log: [],
     partial: "",
     marker: invocation.marker,
+    ownGroup,
     pending: new Map(),
     nextId: 1,
     startedAt: Date.now(),
@@ -1428,12 +1456,13 @@ export async function testServer(id: string): Promise<{
 
 /** Stop everything. Called when the app quits, so no server outlives the window. */
 export function stopAll(): void {
-  // killTree, not kill: on Windows the pid is `cmd.exe` and the server itself
-  // would survive the app closing, which is exactly what this promises not to
-  // allow. No signal argument on purpose — killTree defaults to SIGTERM, which
-  // is what the bare `child.kill()` here sent before, and it is a server's only
-  // chance to flush state or drop a lockfile.
-  for (const [, state] of running) killTree(state.child);
+  // Through stopChild, never a bare kill. On POSIX it signals the server's
+  // process group, not the pid held, which may be a login shell that kept its
+  // pid and would otherwise leave the server running (KYB-712); the signal is
+  // SIGTERM, a server's only chance to flush state or drop a lockfile. On
+  // Windows the pid is `cmd.exe`, and `killTree` walks the tree from it so the
+  // server does not survive the app closing.
+  for (const [, state] of running) stopChild(state);
   running.clear();
 }
 

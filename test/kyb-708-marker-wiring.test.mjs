@@ -4,6 +4,7 @@ import { EventEmitter } from "node:events";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { routeGroupSignals } from "./helpers/fake-group-signals.mjs";
 
 /**
  * KYB-708: the marker as `ensure` spawns it and reads it back, with a scripted
@@ -49,6 +50,11 @@ mock.module("electron", {
 });
 
 const spawned = [];
+// The fakes' pids are made up: a stop's group signal goes to the fake, not to
+// whatever real process group has that id (KYB-712).
+routeGroupSignals(spawned);
+// Distinct pids: a group signal carries only the pid.
+let fakePids = 0;
 
 mock.module("node:child_process", {
   exports: {
@@ -59,7 +65,7 @@ mock.module("node:child_process", {
       child.options = options;
       child.stdout = new EventEmitter();
       child.stderr = new EventEmitter();
-      child.pid = 4708;
+      child.pid = 4708 + fakePids++;
       child.killed = false;
       child.kill = () => {
         child.killed = true;

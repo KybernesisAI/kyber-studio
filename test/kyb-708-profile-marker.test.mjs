@@ -283,16 +283,9 @@ function alive(pid) {
   }
 }
 
-const AC10_SHELLS = SHELLS.map((shell) =>
-  shell.name === "sh"
-    ? {
-        ...shell,
-        skip: "not run under /bin/sh: dash already leaves a stopped server running on main, which is a separate ticket",
-      }
-    : shell,
-);
-
-for (const shell of AC10_SHELLS) {
+// Every shell, /bin/sh included: KYB-712 stops a server by its process group,
+// so a dash that keeps its own pid no longer leaves the server running.
+for (const shell of SHELLS) {
   test(`KYB-708 AC10 (${shell.name}): a stopped server is gone within 2 seconds`, { skip: shell.skip }, async () => {
     let pid;
     try {
