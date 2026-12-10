@@ -210,6 +210,10 @@ export function mcpServerInvocation(commandLine: string, marker: string): McpSer
  * `process.kill(-pid)`), which is a live behaviour change on the platform that
  * has users, and belongs in its own ticket.
  *
+ * For local MCP servers that ticket was KYB-712: they are spawned detached on
+ * POSIX and stopped with `killGroup` below, never with this. The run-commands
+ * action still comes here, so for it the hole above is still open.
+ *
  * Measured, not assumed: `bash -lc 'sleep 5 && echo done'` then `kill -9` on
  * the shell's pid leaves `sleep` running with ppid 1.
  *
@@ -261,4 +265,56 @@ export function killTree(child: ChildProcess, signal: NodeJS.Signals = "SIGTERM"
     return;
   }
   child.kill(signal);
+}
+
+/**
+ * Stop a child that was spawned `detached` on POSIX, together with everything
+ * in its process group (KYB-712). Only for such a child: `detached` makes it
+ * the leader of a new group whose id is its pid, so `-pid` names that group
+ * and nothing else. Sent to a child that was NOT spawned detached, `-pid`
+ * would name whatever group happens to have that id, so callers decide from
+ * how they spawned, never from the platform at the time of the stop.
+ *
+ * Why a group: local MCP servers start through the login shell, and whether
+ * the pid we hold is the server depends on the shell. bash hands its pid to
+ * the last command of a simple line; dash never does, and bash does not for a
+ * line such as `<server>; true`. Then the pid is the shell, signalling it ends
+ * the shell, and the server is left running with its credentials in its
+ * environment. The group holds the shell, the server and anything the server
+ * started, whatever the shell did.
+ *
+ * - SIGTERM by default, as `killTree` sends: a server's one chance to flush
+ *   state or drop a lockfile.
+ * - A group that is already gone (ESRCH) is not an error: everything in it has
+ *   exited, which is what a stop wants.
+ * - No pid (a child whose spawn failed) means no group: the handle is
+ *   signalled instead, which is what was done before.
+ * - Any other failure (EPERM, say) falls back to the handle, so a stop never
+ *   does less than it did before this existed.
+ * - Windows has no process groups to signal; there this is `killTree`, which
+ *   walks the tree with `taskkill /T`.
+ *
+ * It does not set `child.killed`, which only `child.kill()` sets. Callers take
+ * the child out of their own bookkeeping before stopping it, so nothing reads
+ * `killed` to decide whether a stopped server is running.
+ *
+ * MEASURED, Linux, dash 0.5.12 and bash 5.2.21: through `-lc` and KYB-708's
+ * marker form, SIGTERM to the pid we hold leaves the server running under dash
+ * and under bash with `<server>; true`; SIGTERM to the group ends it in both.
+ */
+export function killGroup(child: ChildProcess, signal: NodeJS.Signals = "SIGTERM"): void {
+  if (process.platform === "win32") {
+    killTree(child, signal);
+    return;
+  }
+  if (!child.pid) {
+    child.kill(signal);
+    return;
+  }
+  try {
+    process.kill(-child.pid, signal);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ESRCH") return;
+    child.kill(signal);
+  }
 }

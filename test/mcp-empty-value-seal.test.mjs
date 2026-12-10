@@ -5,6 +5,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { asRenderer } from "./helpers/mcp-wire.mjs";
+import { routeGroupSignals } from "./helpers/fake-group-signals.mjs";
 
 /**
  * An empty env value, sealed and opened (KYB-698).
@@ -101,6 +102,9 @@ mock.module("@electron-toolkit/utils", {
 
 /** Every server `spawn` made, newest last. Each answers the MCP handshake. */
 const spawned = [];
+// The fakes' pids are made up: a stop's group signal goes to the fake, not to
+// whatever real process group has that id (KYB-712).
+routeGroupSignals(spawned);
 mock.module("node:child_process", {
   exports: {
     spawn: (file, args, options) => {

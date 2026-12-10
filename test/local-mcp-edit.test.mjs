@@ -5,6 +5,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { asRenderer } from "./helpers/mcp-wire.mjs";
+import { routeGroupSignals } from "./helpers/fake-group-signals.mjs";
 
 /**
  * Editing a local MCP server, main-process half (KYB-591).
@@ -82,6 +83,9 @@ mock.module("@electron-toolkit/utils", {
  * The `taskkill` itself is not a server and is not added here.
  */
 const spawned = [];
+// The fakes' pids are made up: a stop's group signal goes to the fake, not to
+// whatever real process group has that id (KYB-712).
+routeGroupSignals(spawned);
 /**
  * When set, `kill` leaves `child.killed` false, as on Windows, where the handle
  * is `cmd.exe` and `killTree` signals nothing through it.
