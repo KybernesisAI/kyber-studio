@@ -46,7 +46,7 @@ mock.module("node:child_process", {
   },
 });
 
-const { shellInvocation, killTree } = await import("../src/main/platformShell.ts");
+const { shellInvocation, mcpServerInvocation, killTree } = await import("../src/main/platformShell.ts");
 
 /** Run `fn` with `process.platform` pinned, restoring it afterwards. */
 function onPlatform(value, fn) {
@@ -150,6 +150,72 @@ test("inner characters are never escaped, on either platform", () => {
   const line = 'echo "a b" & echo c | sort';
   assert.equal(onPlatform("win32", () => shellInvocation(line)).args.at(-1), `"${line}"`);
   assert.equal(onPlatform("linux", () => shellInvocation(line)).args.at(-1), line);
+});
+
+// ── mcpServerInvocation (KYB-708) ───────────────────────────────────────────
+
+const MARKER = "KYB-SHELL-READY-0123456789abcdef0123456789abcdef";
+const MARKER_SCRIPT = `printf '\\n%s\\n' ${MARKER} >&2; exec "$0" \${BASH_VERSION:+--norc} -c "$1"`;
+
+test("KYB-708 AC7: an allow-listed shell gets the marker script, with the command line as data", () => {
+  // A line full of shell syntax, so that a script which contained it would be
+  // easy to see, and a line that is its own argv element is unambiguous.
+  const line = 'FOO=1 npx -y probe-mcp && echo "$HOME" | cat';
+  for (const shell of ["/bin/bash", "/usr/bin/zsh", "/bin/sh", "/bin/dash", "/bin/ksh", "/bin/ash"]) {
+    const got = onPlatform("linux", () => withEnv("SHELL", shell, () => mcpServerInvocation(line, MARKER)));
+    assert.equal(got.file, shell);
+    assert.deepEqual(got.args, ["-lc", MARKER_SCRIPT, shell, line], `${shell}`);
+    assert.equal(got.args[1].includes(line), false, `${shell}: the script carries the command line`);
+    assert.equal(got.args[1].includes("probe-mcp"), false, `${shell}: the script carries part of the command line`);
+    assert.equal(got.marker, MARKER);
+    assert.equal(got.windowsVerbatimArguments, undefined);
+  }
+});
+
+test("KYB-708 AC7: with SHELL unset, bash is assumed and gets the marker script", () => {
+  const got = onPlatform("darwin", () => withEnv("SHELL", undefined, () => mcpServerInvocation("ls", MARKER)));
+  assert.equal(got.file, "/bin/bash");
+  assert.deepEqual(got.args, ["-lc", MARKER_SCRIPT, "/bin/bash", "ls"]);
+  assert.equal(got.marker, MARKER);
+});
+
+test("KYB-708 AC5: a shell outside the allow-list is started exactly as today, with no marker", () => {
+  for (const shell of ["/tmp/kyb-708-bin/kybsh", "/usr/bin/fish", "/bin/tcsh"]) {
+    const got = onPlatform("linux", () => withEnv("SHELL", shell, () => mcpServerInvocation("npm test", MARKER)));
+    assert.equal(got.file, shell);
+    assert.deepEqual(got.args, ["-lc", "npm test"], `${shell}`);
+    assert.equal(got.marker, undefined, `${shell}: a marker was promised that the shell will not print`);
+  }
+});
+
+test("KYB-708: a marker that is not letters, digits and hyphens is refused, not interpolated", () => {
+  assert.throws(
+    () => onPlatform("linux", () => withEnv("SHELL", "/bin/bash", () => mcpServerInvocation("ls", "x'; rm -rf ~; '"))),
+    /letters, digits and hyphens/,
+  );
+});
+
+test("KYB-708 AC9: on Windows the MCP invocation is shellInvocation's, /d included", () => {
+  const got = onPlatform("win32", () =>
+    withEnv("ComSpec", "C:\\Windows\\System32\\cmd.exe", () => mcpServerInvocation("npx -y probe-mcp", MARKER)),
+  );
+  const plain = onPlatform("win32", () =>
+    withEnv("ComSpec", "C:\\Windows\\System32\\cmd.exe", () => shellInvocation("npx -y probe-mcp")),
+  );
+  assert.deepEqual(got, plain);
+  assert.equal(got.file, "C:\\Windows\\System32\\cmd.exe");
+  assert.deepEqual(got.args, ["/d", "/s", "/c", '"npx -y probe-mcp"']);
+  assert.equal(got.windowsVerbatimArguments, true);
+  assert.equal(got.marker, undefined);
+});
+
+test("KYB-708 AC9: the run-commands invocation is unchanged on POSIX, whatever the shell", () => {
+  // `shellInvocation` is what the run-commands action spawns; the marker is
+  // for MCP servers only.
+  for (const shell of ["/bin/bash", "/usr/bin/zsh", "/bin/sh", "/usr/bin/fish"]) {
+    const got = onPlatform("linux", () => withEnv("SHELL", shell, () => shellInvocation("npm test")));
+    assert.deepEqual(got, { file: shell, args: ["-lc", "npm test"] });
+  }
 });
 
 // ── killTree ────────────────────────────────────────────────────────────────
