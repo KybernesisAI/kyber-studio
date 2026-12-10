@@ -1388,6 +1388,7 @@ function GrantDropdown({
     <label className="pl__grant">
       <span>{GRANT_LABEL}</span>
       <select
+        className="input input--compact"
         aria-label={GRANT_LABEL}
         value={value}
         disabled={disabled}
