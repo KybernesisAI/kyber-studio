@@ -535,6 +535,13 @@ input, textarea { font: inherit; color: inherit; }
   border-radius: 9px; padding: 8px 11px; font-size: var(--fs-base); outline: none;
 }
 .input:focus, .textarea:focus { border-color: var(--accent); }
+/* `.input` at the size of the text it sits beside, for a control inside a list
+   row: the local MCP server's "Agent access" dropdown (KYB-713), next to its
+   --fs-xs label. Border, background, radius and focus colour stay `.input`'s,
+   so it reads as the same control as Settings' dropdowns; only the size
+   changes. `width: auto` because `.input` is 100% wide and would stretch the
+   row. Placed after `.input`, which it overrides at equal specificity. */
+.input--compact { width: auto; padding: 2px 8px; font-size: var(--fs-xs); }
 .textarea { resize: vertical; min-height: 92px; line-height: 1.5; }
 
 .btn {
