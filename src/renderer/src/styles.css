@@ -567,6 +567,7 @@ input, textarea { font: inherit; color: inherit; }
   position: relative; transition: background 0.15s ease; flex: none;
 }
 .toggle--on { background: var(--ink); }
+.toggle:disabled { opacity: 0.45; cursor: default; }
 .toggle__knob {
   position: absolute; top: 2.5px; left: 2.5px; width: 19px; height: 19px;
   border-radius: 50%; background: #fff; transition: transform 0.15s ease;

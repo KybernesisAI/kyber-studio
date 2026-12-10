@@ -99,12 +99,22 @@ export function Avatar({
   );
 }
 
-export function Toggle({ on, onChange }: { on: boolean; onChange(next: boolean): void }): ReactNode {
+export function Toggle({
+  on,
+  onChange,
+  disabled = false,
+}: {
+  on: boolean;
+  onChange(next: boolean): void;
+  /** While what the switch started is still in flight, so it cannot be started twice. */
+  disabled?: boolean;
+}): ReactNode {
   return (
     <button
       className={`toggle${on ? " toggle--on" : ""}`}
       role="switch"
       aria-checked={on}
+      disabled={disabled}
       onClick={() => onChange(!on)}
     >
       <span className="toggle__knob" />
