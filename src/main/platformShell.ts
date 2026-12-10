@@ -270,8 +270,9 @@ export function killTree(child: ChildProcess, signal: NodeJS.Signals = "SIGTERM"
 /**
  * Stop a child that was spawned `detached` on POSIX, together with everything
  * in its process group (KYB-712). Only for such a child: `detached` makes it
- * the leader of a new group whose id is its pid, so `-pid` names that group
- * and nothing else. Sent to a child that was NOT spawned detached, `-pid`
+ * the leader of a new group (and a new session, so it has no controlling
+ * terminal) whose id is its pid, so `-pid` names that group and nothing
+ * else. Sent to a child that was NOT spawned detached, `-pid`
  * would name whatever group happens to have that id, so callers decide from
  * how they spawned, never from the platform at the time of the stop.
  *
@@ -281,7 +282,8 @@ export function killTree(child: ChildProcess, signal: NodeJS.Signals = "SIGTERM"
  * line such as `<server>; true`. Then the pid is the shell, signalling it ends
  * the shell, and the server is left running with its credentials in its
  * environment. The group holds the shell, the server and anything the server
- * started, whatever the shell did.
+ * started in its group, whatever the shell did. A descendant that leaves the
+ * group (`setsid`, `setpgid`, a server's own detached workers) is not reached.
  *
  * - SIGTERM by default, as `killTree` sends: a server's one chance to flush
  *   state or drop a lockfile.

@@ -964,7 +964,8 @@ function sameEntry(a: LocalMcpServer, b: LocalMcpServer | undefined): boolean {
  * Stop one running server's process. A server spawned leading its own group
  * (POSIX) is stopped by signalling the group, so the server goes even when the
  * pid held is the login shell rather than the server (KYB-712); otherwise
- * (Windows) `killTree` walks the tree from `cmd.exe`. SIGTERM either way.
+ * (Windows) `killTree` walks the tree from `cmd.exe`. SIGTERM on POSIX;
+ * Windows has no graceful signal, so there `taskkill /F` ends it forcefully.
  */
 function stopChild(state: Running): void {
   if (state.ownGroup) killGroup(state.child);
@@ -1087,7 +1088,9 @@ function ensure(server: LocalMcpServer): Running {
   // On POSIX the server leads its own process group, so a stop reaches it
   // whether or not the login shell handed its pid over (KYB-712). Not on
   // Windows, where `detached` would open a console window, and where
-  // `taskkill /T` already walks the tree.
+  // `taskkill /T` already walks the tree. `detached` also starts a new session,
+  // so the server has no controlling terminal even when Studio runs from one
+  // (`npm run dev`): a profile or server that prompts on `/dev/tty` cannot.
   const ownGroup = process.platform !== "win32";
   let child: ChildProcessWithoutNullStreams;
   try {
@@ -1453,13 +1456,12 @@ export async function testServer(id: string): Promise<{
 
 /** Stop everything. Called when the app quits, so no server outlives the window. */
 export function stopAll(): void {
-  // killTree, not kill: on Windows the pid is `cmd.exe` and the server itself
-  // would survive the app closing, which is exactly what this promises not to
-  // allow. No signal argument on purpose — killTree defaults to SIGTERM, which
-  // is what the bare `child.kill()` here sent before, and it is a server's only
-  // chance to flush state or drop a lockfile.
-  // On POSIX the group, not the pid held, which may be a shell that kept its
-  // pid and would otherwise leave the server running (KYB-712).
+  // Through stopChild, never a bare kill. On POSIX it signals the server's
+  // process group, not the pid held, which may be a login shell that kept its
+  // pid and would otherwise leave the server running (KYB-712); the signal is
+  // SIGTERM, a server's only chance to flush state or drop a lockfile. On
+  // Windows the pid is `cmd.exe`, and `killTree` walks the tree from it so the
+  // server does not survive the app closing.
   for (const [, state] of running) stopChild(state);
   running.clear();
 }
