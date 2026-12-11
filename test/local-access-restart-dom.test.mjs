@@ -355,3 +355,42 @@ test("AC11: a setup answered after switching agent does not end the other agent'
   assert.equal(view.row(), ALLOWED);
   assert.equal(view.toggle().disabled, false);
 });
+
+test("AC11: an agent left mid-setup and returned to still shows its own setup, and its answer", async () => {
+  let answer;
+  const calls = installBridge({ provision: () => new Promise((resolve) => (answer = resolve)) });
+  reset();
+  view = await mount();
+  await click(view.toggle());
+  await act(async () => useStore.setState({ activeAgentId: B.id }));
+  await settle();
+  await act(async () => useStore.setState({ activeAgentId: A.id }));
+  await settle();
+  assert.equal(view.row(), SETTING_UP, "back on A, its setup is not shown");
+  assert.equal(view.toggle().disabled, true, "back on A, its switch is enabled mid-setup");
+  await click(view.toggle());
+  assert.equal(calls.provision.length, 1, `provisionLocal was called ${calls.provision.length} times`);
+  await act(async () => answer({ ok: true, restarted: true }));
+  await settle();
+  assert.equal(view.row(), RESTARTING, "A's own answer was dropped");
+  assert.equal(checked(view.toggle()), "true");
+  await advance(POLL_MS);
+  assert.equal(calls.health.length, 1, "A's restart is not being watched");
+});
+
+test("AC11: renaming the agent mid-setup does not drop its answer", async () => {
+  let answer;
+  installBridge({ provision: () => new Promise((resolve) => (answer = resolve)) });
+  reset();
+  view = await mount();
+  await click(view.toggle());
+  // The name the row is given changes for the same agent: edited in this
+  // panel, or the agent's own name arriving.
+  await act(async () => useStore.setState({ agents: [{ ...A, name: "a renamed" }, B] }));
+  await settle();
+  assert.equal(view.row(), SETTING_UP);
+  await act(async () => answer({ ok: true, restarted: true }));
+  await settle();
+  assert.equal(view.row(), RESTARTING, "the renamed agent's answer was dropped");
+  assert.equal(checked(view.toggle()), "true");
+});

@@ -1363,21 +1363,26 @@ const PROVISION_FAILED = "Could not connect it to this computer.";
  * is never shown, because a setup that asks someone to carry a secret between
  * two screens is a setup that will be done wrong or not at all.
  */
-function LocalAccess({ agent, url }: { agent: string; url?: string }): ReactNode {
+function LocalAccess({ id, agent, url }: { id: string; agent: string; url?: string }): ReactNode {
   const [on, setOn] = useState<boolean | null>(null);
-  const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [restart, setRestart] = useState<RestartState>(null);
-  // A call in flight, so a second click cannot start a second setup (and a
-  // second restart) before `busy` has rendered the switch disabled (KYB-705).
-  const inFlight = useRef(false);
+  // The agents, by id, with a call from this row still in flight (KYB-705).
+  // Per agent, because the row is not keyed by agent: it stays mounted when
+  // the person switches agent, and an agent left mid-setup is still setting up
+  // when they come back. A ref, so a second click cannot start a second setup
+  // (and a second restart) before the disabled switch has rendered.
+  const inFlight = useRef(new Set<string>());
+  const [, rerender] = useState(0);
+  const busy = inFlight.current.has(id);
+  // The agent the row shows, by id, or null once it has closed. A call's
+  // answer is the row's to show only while this is the agent the call was
+  // for. By id, not name: the name can change under the row (it is edited in
+  // this same panel, and the agent's own name arrives after the row mounts).
+  const shown = useRef<string | null>(id);
   // The restart watch in progress, if any: bumping `generation` ends it, and
   // the timers are cleared so nothing fires for a watch that has ended.
   const watch = useRef<{ generation: number; timers: ReturnType<typeof setTimeout>[] }>({ generation: 0, timers: [] });
-  // Bumped when the row stops being this agent's: another agent, or the panel
-  // closing. A call still in flight from before then answers for a row that is
-  // no longer on screen, and must not set its state or start a watch.
-  const epoch = useRef(0);
 
   const stopWatching = (): void => {
     watch.current.generation += 1;
@@ -1390,16 +1395,20 @@ function LocalAccess({ agent, url }: { agent: string; url?: string }): ReactNode
     void window.studio?.localAccess(agent).then((v) => live && setOn(v));
     return () => {
       live = false;
-      // Another agent, or the panel closing: whatever this one was watching
-      // or setting up is no longer on screen.
-      epoch.current += 1;
-      inFlight.current = false;
-      stopWatching();
-      setRestart(null);
-      setBusy(false);
-      setError(null);
     };
   }, [agent]);
+
+  useEffect(() => {
+    shown.current = id;
+    return () => {
+      // Another agent, or the panel closing: what this row was watching or
+      // saying about that agent is no longer on screen.
+      shown.current = null;
+      stopWatching();
+      setRestart(null);
+      setError(null);
+    };
+  }, [id]);
 
   /**
    * Watch an agent that said it is restarting until it is back (KYB-705).
@@ -1448,11 +1457,11 @@ function LocalAccess({ agent, url }: { agent: string; url?: string }): ReactNode
   };
 
   const toggle = async (next: boolean): Promise<void> => {
-    if (!url || inFlight.current) return;
-    const mine = epoch.current;
-    const stale = (): boolean => epoch.current !== mine;
-    inFlight.current = true;
-    setBusy(true);
+    if (!url || inFlight.current.has(id)) return;
+    const mine = id;
+    const stale = (): boolean => shown.current !== mine;
+    inFlight.current.add(mine);
+    rerender((n) => n + 1);
     setError(null);
     try {
       if (next) {
@@ -1483,12 +1492,8 @@ function LocalAccess({ agent, url }: { agent: string; url?: string }): ReactNode
         setOn(false);
       }
     } finally {
-      // A stale call's row was already reset when it went stale, and may since
-      // have started a call of its own.
-      if (!stale()) {
-        inFlight.current = false;
-        setBusy(false);
-      }
+      inFlight.current.delete(mine);
+      rerender((n) => n + 1);
     }
   };
 
@@ -1594,7 +1599,7 @@ function Settings(): ReactNode {
           />
         </div>
 
-        <LocalAccess agent={info?.name ?? agent.name} url={agent.url} />
+        <LocalAccess id={agent.id} agent={info?.name ?? agent.name} url={agent.url} />
 
         <LocalPermissions />
 
