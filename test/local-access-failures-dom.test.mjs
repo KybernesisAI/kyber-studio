@@ -40,15 +40,14 @@ const CHECK_FAILED = "Could not check whether this agent is allowed on this comp
 
 const A = { id: "agent-a", name: "a", registeredName: "a", url: "https://a.example", accent: "#000", status: "online" };
 
-/** Unhandled rejections seen while a test runs (AC2). */
-const unhandled = [];
-process.on("unhandledRejection", (reason) => unhandled.push(reason));
+// AC2's "no unhandled rejection" is enforced by node:test itself, which fails
+// the running test on any unhandled rejection. An assertion in the test body
+// could not do it: the runner ends the test before the body reaches it.
 
 let view = null;
 afterEach(async () => {
   if (view) await view.unmount();
   view = null;
-  unhandled.length = 0;
 });
 
 /** `lookup` is what `localAccess` does; `revoke` is what `revokeLocal` does. */
@@ -158,7 +157,6 @@ test("AC2: a revoke that rejects says so, and is handled", async () => {
   assert.equal(calls.revoke.length, 1);
   assert.equal(checked(view.toggle()), "true");
   assert.equal(view.row(), REVOKE_FAILED);
-  assert.deepEqual(unhandled.map(String), []);
 });
 
 test("AC3: a successful revoke is unchanged", async () => {
@@ -183,6 +181,19 @@ test("AC6: a check that could not answer is not shown as not allowed", async () 
   await click(view.toggle());
   assert.equal(calls.provision.length + calls.revoke.length, 0, "a press on an unknown switch started a call");
   assert.equal(view.row(), CHECK_FAILED);
+});
+
+test("AC6: a check that rejects is shown the same as one that could not answer", async () => {
+  const calls = installBridge({
+    lookup: async () => {
+      throw new Error("ipc failed");
+    },
+  });
+  reset();
+  view = await mount();
+  assert.equal(calls.lookup.length, 1);
+  assert.equal(view.row(), CHECK_FAILED);
+  assert.equal(view.toggle().disabled, true);
 });
 
 test("AC7: a check still running is not shown as not allowed", async () => {

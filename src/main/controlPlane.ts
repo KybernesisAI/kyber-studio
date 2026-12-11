@@ -2057,9 +2057,10 @@ export async function provisionLocalAccess(input: {
 /**
  * Whether this agent is already allowed to work on this machine: `true` or
  * `false` only when the control plane answered with its grant list, and `null`
- * when it could not be asked or did not answer (KYB-715). No session, a non-2xx
- * and a thrown request are not "no grant", and reading them as one showed a
- * standing permission as withdrawn.
+ * when there is no session, the request failed, or it answered non-2xx
+ * (KYB-715). None of those is "no grant", and reading them as one showed a
+ * standing permission as withdrawn. If reading the session itself throws, the
+ * call rejects instead; the row treats a rejection the same as `null`.
  */
 export async function localAccessGranted(agent: string): Promise<boolean | null> {
   const s = await activeSession();
