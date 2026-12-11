@@ -386,7 +386,8 @@ export interface StudioApi {
   onDelta(handler: (payload: { streamId: string; text: string }) => void): () => void;
   /** Subscribe to "what the agent is doing" updates. null clears the line. */
   provisionLocal(input: { url: string; agent: string }): Promise<{ ok: boolean; error?: string; restarted?: boolean }>;
-  localAccess(agent: string): Promise<boolean>;
+  /** `null` when the control plane could not be asked or did not answer (KYB-715). */
+  localAccess(agent: string): Promise<boolean | null>;
   revokeLocal(agent: string): Promise<boolean>;
   connectors(agent: string): Promise<{
     configured: boolean;
