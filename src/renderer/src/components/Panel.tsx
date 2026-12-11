@@ -1374,6 +1374,10 @@ function LocalAccess({ agent, url }: { agent: string; url?: string }): ReactNode
   // The restart watch in progress, if any: bumping `generation` ends it, and
   // the timers are cleared so nothing fires for a watch that has ended.
   const watch = useRef<{ generation: number; timers: ReturnType<typeof setTimeout>[] }>({ generation: 0, timers: [] });
+  // Bumped when the row stops being this agent's: another agent, or the panel
+  // closing. A call still in flight from before then answers for a row that is
+  // no longer on screen, and must not set its state or start a watch.
+  const epoch = useRef(0);
 
   const stopWatching = (): void => {
     watch.current.generation += 1;
@@ -1387,9 +1391,13 @@ function LocalAccess({ agent, url }: { agent: string; url?: string }): ReactNode
     return () => {
       live = false;
       // Another agent, or the panel closing: whatever this one was watching
-      // is no longer on screen.
+      // or setting up is no longer on screen.
+      epoch.current += 1;
+      inFlight.current = false;
       stopWatching();
       setRestart(null);
+      setBusy(false);
+      setError(null);
     };
   }, [agent]);
 
@@ -1441,6 +1449,8 @@ function LocalAccess({ agent, url }: { agent: string; url?: string }): ReactNode
 
   const toggle = async (next: boolean): Promise<void> => {
     if (!url || inFlight.current) return;
+    const mine = epoch.current;
+    const stale = (): boolean => epoch.current !== mine;
     inFlight.current = true;
     setBusy(true);
     setError(null);
@@ -1452,9 +1462,10 @@ function LocalAccess({ agent, url }: { agent: string; url?: string }): ReactNode
         } catch {
           // A network failure or the install's timeout rejects rather than
           // answering; it is a failure all the same, and the switch stays off.
-          setError(PROVISION_FAILED);
+          if (!stale()) setError(PROVISION_FAILED);
           return;
         }
+        if (stale()) return;
         if (!res.ok) {
           setError(res.error ?? PROVISION_FAILED);
           return;
@@ -1468,11 +1479,16 @@ function LocalAccess({ agent, url }: { agent: string; url?: string }): ReactNode
         stopWatching();
         setRestart(null);
         await window.studio!.revokeLocal(agent);
+        if (stale()) return;
         setOn(false);
       }
     } finally {
-      inFlight.current = false;
-      setBusy(false);
+      // A stale call's row was already reset when it went stale, and may since
+      // have started a call of its own.
+      if (!stale()) {
+        inFlight.current = false;
+        setBusy(false);
+      }
     }
   };
 

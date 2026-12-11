@@ -45,6 +45,7 @@ const POLL_MS = 5_000;
 const BOUND_MS = 3 * 60_000;
 
 const A = { id: "agent-a", name: "a", registeredName: "a", url: "https://a.example", accent: "#000", status: "online" };
+const B = { id: "agent-b", name: "b", registeredName: "b", url: "https://b.example", accent: "#000", status: "online" };
 
 /** Unhandled rejections seen while a test runs (AC6). */
 const unhandled = [];
@@ -90,7 +91,7 @@ function installBridge({ provision, health = [true] }) {
 
 function reset() {
   useStore.setState({
-    agents: [A],
+    agents: [A, B],
     activeAgentId: A.id,
     panel: "settings",
     prefs: {},
@@ -292,4 +293,65 @@ test("AC7: while setting up, the switch is disabled and a second click provision
   await settle();
   assert.equal(view.toggle().disabled, false);
   assert.equal(view.row(), ALLOWED);
+});
+
+test("AC11: a setup answered after the panel closed starts no watch", async () => {
+  let answer;
+  const calls = installBridge({ provision: () => new Promise((resolve) => (answer = resolve)) });
+  reset();
+  view = await mount();
+  await click(view.toggle());
+  assert.equal(view.row(), SETTING_UP);
+  await view.unmount();
+  view = null;
+  await act(async () => answer({ ok: true, restarted: true }));
+  await settle();
+  await advance(BOUND_MS + POLL_MS);
+  assert.equal(calls.health.length, 0, `agentHealth was called ${calls.health.length} time(s) with the panel closed`);
+  assert.deepEqual(unhandled.map(String), []);
+});
+
+test("AC11: a setup answered after switching agent leaves the other agent's row alone", async () => {
+  let answer;
+  const calls = installBridge({ provision: () => new Promise((resolve) => (answer = resolve)) });
+  reset();
+  view = await mount();
+  await click(view.toggle());
+  assert.equal(view.row(), SETTING_UP);
+  assert.equal(calls.provision[0].agent, "a");
+  await act(async () => useStore.setState({ activeAgentId: B.id }));
+  await settle();
+  // B's row is B's from the moment it shows: not A's setup.
+  assert.equal(view.row(), OFF);
+  assert.equal(view.toggle().disabled, false, "B's switch is disabled by A's setup");
+  await act(async () => answer({ ok: true, restarted: true }));
+  await settle();
+  assert.equal(view.row(), OFF, "A's answer changed B's row");
+  assert.equal(checked(view.toggle()), "false", "A's answer turned B's switch on");
+  await advance(BOUND_MS + POLL_MS);
+  assert.equal(calls.health.length, 0, `agentHealth was called ${calls.health.length} time(s) for a row no longer on screen`);
+  assert.equal(view.row(), OFF);
+});
+
+test("AC11: a setup answered after switching agent does not end the other agent's own setup", async () => {
+  const answers = [];
+  const calls = installBridge({ provision: () => new Promise((resolve) => answers.push(resolve)) });
+  reset();
+  view = await mount();
+  await click(view.toggle());
+  await act(async () => useStore.setState({ activeAgentId: B.id }));
+  await settle();
+  await click(view.toggle());
+  assert.equal(calls.provision.length, 2);
+  assert.equal(calls.provision[1].agent, "b");
+  assert.equal(view.row(), SETTING_UP);
+  // A answers while B is still setting up: B's row and switch are B's own.
+  await act(async () => answers[0]({ ok: true, restarted: true }));
+  await settle();
+  assert.equal(view.row(), SETTING_UP, "A's answer ended B's setup");
+  assert.equal(view.toggle().disabled, true, "A's answer re-enabled B's switch mid-setup");
+  await act(async () => answers[1]({ ok: true }));
+  await settle();
+  assert.equal(view.row(), ALLOWED);
+  assert.equal(view.toggle().disabled, false);
 });
