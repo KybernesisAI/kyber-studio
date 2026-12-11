@@ -318,6 +318,8 @@ export interface VoiceContext {
   sessionId?: string;
   /** The spoken voice for this agent (OpenAI Live voice name). */
   voice?: string;
+  /** "claude" for an agent on Claude Code, whose voice routes live under /claude/v1. */
+  kind?: "eve" | "claude";
 }
 
 export type VaultKind = "login" | "card" | "address" | "contact";
@@ -545,6 +547,10 @@ export interface StudioApi {
   agentInfo(url: string): Promise<AgentInfo | null>;
   /** Whether the agent itself answers right now. See `agentHealth` in main. */
   agentHealth(url: string): Promise<boolean>;
+  /** Whether the agent answers, and whether eve or Claude Code serves it. */
+  agentProbe(url: string): Promise<{ live: boolean; kind?: "eve" | "claude" }>;
+  /** A call to a Claude Code agent's protocol (see shared/claudeThread.ts), signed in as the person. */
+  claude(input: { url: string; path: string; method?: "GET" | "POST"; body?: unknown; timeoutMs?: number }): Promise<{ ok: boolean; status: number; data: unknown }>;
 
   /** A remote agent wants to do something on this machine. */
   onLocalAsk(handler: (ask: LocalAsk) => void): () => void;

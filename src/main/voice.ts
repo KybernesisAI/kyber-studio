@@ -15,6 +15,7 @@
 import { join } from "node:path";
 import { app, BrowserWindow, shell } from "electron";
 import { is } from "@electron-toolkit/utils";
+import { claudeCall } from "./claudeAgent";
 import { sendTurn, voiceSession } from "./controlPlane";
 
 export interface VoiceContext {
@@ -24,6 +25,8 @@ export interface VoiceContext {
   sessionId?: string;
   /** The spoken voice for this agent (OpenAI Live voice name). */
   voice?: string;
+  /** "claude" for an agent on Claude Code, whose voice routes live under /claude/v1. */
+  kind?: "eve" | "claude";
 }
 
 let orbWindow: BrowserWindow | null = null;
@@ -36,6 +39,18 @@ let orbContext: VoiceContext | null = null;
  */
 export async function createLiveSession(input: { sdp: string }): Promise<{ sdp: string }> {
   if (!orbContext) throw new Error("No active voice session.");
+  if (orbContext.kind === "claude") {
+    const r = await claudeCall({
+      url: orbContext.agentUrl,
+      path: "/voice/session",
+      method: "POST",
+      body: { sdp: input.sdp, ...(orbContext.voice ? { voice: orbContext.voice } : {}) },
+      timeoutMs: 30_000,
+    });
+    const data = r.data as { ok?: boolean; sdp?: string; error?: string } | null;
+    if (!r.ok || !data?.sdp) throw new Error(data?.error ?? `The agent's voice route answered ${r.status}.`);
+    return { sdp: data.sdp };
+  }
   return voiceSession({ url: orbContext.agentUrl, sdp: input.sdp, voice: orbContext.voice });
 }
 
@@ -54,6 +69,18 @@ export async function voiceAsk(input: {
 }): Promise<{ reply: string; sessionId?: string; askedQuestion: boolean }> {
   if (!orbContext) throw new Error("No active voice session.");
   console.log(`[orb] voiceAsk → ${orbContext.agentName}: ${input.text.slice(0, 160)}`);
+  // An agent on Claude Code takes the request into its one conversation, marked as
+  // spoken, and the call waits for its answer there.
+  if (orbContext.kind === "claude") {
+    const r = await claudeCall({ url: orbContext.agentUrl, path: "/ask", method: "POST", body: { text: input.text }, timeoutMs: 170_000 });
+    const data = r.data as { reply?: string; done?: boolean; error?: string } | null;
+    if (!r.ok) throw new Error(data?.error ?? `The agent did not take it (${r.status}).`);
+    const reply = data?.done
+      ? (data.reply ?? "")
+      : `${data?.reply ? `${data.reply} ` : ""}I'm still working on that. The rest will be in our conversation.`;
+    console.log(`[orb] voiceAsk ← reply ${reply.length} chars, done=${Boolean(data?.done)}`);
+    return { reply, askedQuestion: false };
+  }
   const forward = (label: string | null): void => {
     if (orbWindow && !orbWindow.isDestroyed()) orbWindow.webContents.send("studio:voice-activity", label);
   };

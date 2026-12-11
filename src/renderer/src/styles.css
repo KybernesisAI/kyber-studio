@@ -248,6 +248,13 @@ input, textarea { font: inherit; color: inherit; }
   -webkit-app-region: drag;
 }
 .topbar__title { font-weight: 500; font-size: var(--fs-lg); }
+.topbar__agent {
+  -webkit-app-region: no-drag;
+  display: flex; align-items: center; gap: 9px;
+  margin-left: -6px; padding: 4px 8px 4px 6px; border-radius: var(--radius-sm);
+  background: none; border: 0; color: inherit; font: inherit; cursor: pointer;
+}
+.topbar__agent:hover { background: var(--hover, rgba(127, 127, 127, 0.1)); }
 .topbar__spacer { flex: 1; }
 .topbar__btn {
   -webkit-app-region: no-drag;
@@ -281,6 +288,8 @@ input, textarea { font: inherit; color: inherit; }
 .bubble--user code { background: rgba(255, 255, 255, 0.16); color: inherit; }
 .bubble a { color: var(--accent-deep); }
 .bubble--user a { color: inherit; text-decoration: underline; }
+/* Where the person said it, above a bubble from another channel (Buzz). */
+.bubble-via { align-self: flex-end; font-family: var(--font-mono); font-size: 10.5px; letter-spacing: 0.04em; text-transform: uppercase; color: var(--ink-tertiary); margin-bottom: -6px; }
 
 /* Peer activity — collapsed agent-to-agent traffic. */
 /* A system line, not a message: centred, quiet, and the same weight as a

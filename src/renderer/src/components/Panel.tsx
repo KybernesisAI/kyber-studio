@@ -974,6 +974,10 @@ function Overview(): ReactNode {
   // its own permissions would be the agent grading its own homework.
   const peers = agent.peers ?? [];
 
+  // An agent on Claude Code: one conversation of its own, its tools and routines kept on
+  // its own machine. Its computer, routines and channels come from its own /claude/v1/info.
+  if (agent.kind === "claude") return <ClaudeOverview />;
+
   return (
     <>
       <Head title={agent.name} onClose={() => setPanel("none")} />
@@ -1075,6 +1079,93 @@ function Overview(): ReactNode {
             ))}
           </Section>
         ) : null}
+      </div>
+    </>
+  );
+}
+
+interface ClaudeInfo {
+  computer?: boolean;
+  voice?: boolean;
+  channels?: string[];
+  routines?: { name: string; schedule: string; paused: boolean; lastRun: string | null }[];
+}
+
+/** The drawer for an agent on Claude Code: its computer, routines and channels, read-only. */
+function ClaudeOverview(): ReactNode {
+  const { agents, activeAgentId, setPanel, loadComputer } = useStore();
+  const agent = agents.find((a) => a.id === activeAgentId);
+  const [info, setInfo] = useState<ClaudeInfo | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    setInfo(null);
+    if (!agent?.url || !window.studio) return;
+    void loadComputer(agent.id);
+    void window.studio.claude({ url: agent.url, path: "/info" }).then((r) => {
+      if (!cancelled) setInfo(r.ok ? (r.data as ClaudeInfo) : {});
+    });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [agent?.id, agent?.url]);
+  if (!agent) return null;
+  const loaded = info !== null;
+  const routines = info?.routines ?? [];
+  const channels = info?.channels ?? [];
+
+  return (
+    <>
+      <Head title={agent.name} onClose={() => setPanel("none")} />
+      <div className="panel__body">
+        <div style={{ marginBottom: 12, display: "flex", gap: 8 }}>
+          <button className="btn" style={{ flex: 1 }} onClick={() => setPanel("settings")}>
+            Settings
+          </button>
+        </div>
+        <div className="card" style={{ marginBottom: 4 }}>
+          <div className="stack-row" style={{ marginBottom: 6 }}>
+            <span style={{ flex: 1 }} className="muted">Host</span>
+            <span style={{ fontSize: 12.5 }}>{hostOf(agent.url)}</span>
+          </div>
+          <div className="stack-row" style={{ marginBottom: 6 }}>
+            <span style={{ flex: 1 }} className="muted">Runs on</span>
+            <span style={{ fontSize: 12.5, fontFamily: "var(--font-mono)" }}>Claude Code</span>
+          </div>
+          <div className="stack-row">
+            <span style={{ flex: 1 }} className="muted">Voice</span>
+            <span style={{ fontSize: 12.5 }}>{!loaded ? "…" : info?.voice ? "On" : "Off"}</span>
+          </div>
+        </div>
+
+        <ComputerCard />
+
+        <Section title="Routines" count={loaded ? routines.length : undefined}>
+          {routines.length === 0 ? (
+            <Empty loaded={loaded} none="This agent runs nothing on a schedule." />
+          ) : (
+            routines.map((r) => (
+              <Row
+                key={r.name}
+                icon={<Icon name="clock" size={14} />}
+                title={r.name}
+                detail={`${describeCron(r.schedule)}${r.paused ? " · paused" : r.lastRun ? "" : " · never run"}`}
+              />
+            ))
+          )}
+        </Section>
+
+        <Section title="Channels" count={loaded ? channels.length : undefined}>
+          {channels.length === 0 ? (
+            <Empty loaded={loaded} none="Reachable only through this app." />
+          ) : (
+            channels.map((c) => <Row key={c} icon={<Icon name="monitor" size={14} />} title={c} />)
+          )}
+        </Section>
+
+        <div className="muted" style={{ fontSize: 12.5, lineHeight: 1.5, padding: "8px 2px" }}>
+          {agent.name} keeps one conversation. What you say here, and anywhere else you talk to {agent.name}, shows in it. Its routines are set by asking {agent.name}.
+        </div>
       </div>
     </>
   );
