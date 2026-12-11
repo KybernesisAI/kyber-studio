@@ -1345,6 +1345,15 @@ export function LocalPermissions(): ReactNode {
   );
 }
 
+/** Where the "Work on this computer" row is after an agent said it would restart (KYB-705). */
+type RestartState = "restarting" | "back" | "expired" | null;
+/** How often the row asks a restarting agent whether it is back. */
+const RESTART_POLL_MS = 5_000;
+/** How long it keeps asking: a restart was measured at about two minutes. */
+const RESTART_BOUND_MS = 3 * 60_000;
+/** What the row says when setting up fails without a reason of its own. */
+const PROVISION_FAILED = "Could not connect it to this computer.";
+
 /**
  * One switch for "this agent may work on this computer".
  *
@@ -1354,10 +1363,32 @@ export function LocalPermissions(): ReactNode {
  * is never shown, because a setup that asks someone to carry a secret between
  * two screens is a setup that will be done wrong or not at all.
  */
-function LocalAccess({ agent, url }: { agent: string; url?: string }): ReactNode {
+function LocalAccess({ id, agent, url }: { id: string; agent: string; url?: string }): ReactNode {
   const [on, setOn] = useState<boolean | null>(null);
-  const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [restart, setRestart] = useState<RestartState>(null);
+  // The agents, by id, with a call from this row still in flight (KYB-705).
+  // Per agent, because the row is not keyed by agent: it stays mounted when
+  // the person switches agent, and an agent left mid-setup is still setting up
+  // when they come back. A ref, so a second click cannot start a second setup
+  // (and a second restart) before the disabled switch has rendered.
+  const inFlight = useRef(new Set<string>());
+  const [, rerender] = useState(0);
+  const busy = inFlight.current.has(id);
+  // The agent the row shows, by id, or null once it has closed. A call's
+  // answer is the row's to show only while this is the agent the call was
+  // for. By id, not name: the name can change under the row (it is edited in
+  // this same panel, and the agent's own name arrives after the row mounts).
+  const shown = useRef<string | null>(id);
+  // The restart watch in progress, if any: bumping `generation` ends it, and
+  // the timers are cleared so nothing fires for a watch that has ended.
+  const watch = useRef<{ generation: number; timers: ReturnType<typeof setTimeout>[] }>({ generation: 0, timers: [] });
+
+  const stopWatching = (): void => {
+    watch.current.generation += 1;
+    for (const timer of watch.current.timers) clearTimeout(timer);
+    watch.current.timers = [];
+  };
 
   useEffect(() => {
     let live = true;
@@ -1367,26 +1398,113 @@ function LocalAccess({ agent, url }: { agent: string; url?: string }): ReactNode
     };
   }, [agent]);
 
+  useEffect(() => {
+    shown.current = id;
+    return () => {
+      // Another agent, or the panel closing: what this row was watching or
+      // saying about that agent is no longer on screen.
+      shown.current = null;
+      stopWatching();
+      setRestart(null);
+      setError(null);
+    };
+  }, [id]);
+
+  /**
+   * Watch an agent that said it is restarting until it is back (KYB-705).
+   *
+   * The agent answers the install BEFORE it restarts (published
+   * `@kybernesis/manage` waits 20 seconds), so a health check that passes
+   * straight away proves nothing: "back" needs at least one failed check and
+   * then a passing one. Bounded: after `RESTART_BOUND_MS` the polling stops and
+   * the row says the permission is granted and the agent has not answered,
+   * unless the last check passed, when it simply reads "Allowed".
+   */
+  const watchRestart = (target: string): void => {
+    stopWatching();
+    const generation = watch.current.generation;
+    const current = (): boolean => watch.current.generation === generation;
+    let down = false;
+    let last = false;
+    setRestart("restarting");
+
+    const finish = (state: RestartState): void => {
+      stopWatching();
+      setRestart(state);
+    };
+    const later = (fn: () => void, ms: number): void => {
+      watch.current.timers.push(setTimeout(fn, ms));
+    };
+    const check = async (): Promise<void> => {
+      if (!current()) return;
+      let answered = false;
+      try {
+        answered = (await window.studio?.agentHealth(target)) === true;
+      } catch {
+        answered = false;
+      }
+      if (!current()) return;
+      last = answered;
+      if (!answered) down = true;
+      else if (down) return finish("back");
+      later(() => void check(), RESTART_POLL_MS);
+    };
+
+    later(() => {
+      if (current()) finish(last ? null : "expired");
+    }, RESTART_BOUND_MS);
+    later(() => void check(), RESTART_POLL_MS);
+  };
+
   const toggle = async (next: boolean): Promise<void> => {
-    if (!url) return;
-    setBusy(true);
+    if (!url || inFlight.current.has(id)) return;
+    const mine = id;
+    const stale = (): boolean => shown.current !== mine;
+    inFlight.current.add(mine);
+    rerender((n) => n + 1);
     setError(null);
     try {
       if (next) {
-        const res = await window.studio!.provisionLocal({ url, agent });
+        let res: Awaited<ReturnType<NonNullable<typeof window.studio>["provisionLocal"]>>;
+        try {
+          res = await window.studio!.provisionLocal({ url, agent });
+        } catch {
+          // A network failure or the install's timeout rejects rather than
+          // answering; it is a failure all the same, and the switch stays off.
+          if (!stale()) setError(PROVISION_FAILED);
+          return;
+        }
+        if (stale()) return;
         if (!res.ok) {
-          setError(res.error ?? "Could not connect it to this computer.");
+          setError(res.error ?? PROVISION_FAILED);
           return;
         }
         setOn(true);
+        if (res.restarted === true) watchRestart(url);
+        else setRestart(null);
       } else {
+        // Withdrawing the permission restarts nothing, so whatever restart was
+        // being watched is no longer this switch's to report.
+        stopWatching();
+        setRestart(null);
         await window.studio!.revokeLocal(agent);
+        if (stale()) return;
         setOn(false);
       }
     } finally {
-      setBusy(false);
+      inFlight.current.delete(mine);
+      rerender((n) => n + 1);
     }
   };
+
+  const allowed =
+    restart === "restarting"
+      ? "Allowed. The agent is restarting to pick this up, which takes a couple of minutes."
+      : restart === "back"
+        ? "Allowed on this computer. The agent has restarted and is answering again."
+        : restart === "expired"
+          ? "Allowed on this computer, but the agent has not answered since its restart. It may still be starting."
+          : "Allowed on this computer. It stays allowed until you turn this off.";
 
   return (
     <div className="card stack-row">
@@ -1398,11 +1516,11 @@ function LocalAccess({ agent, url }: { agent: string; url?: string }): ReactNode
             : busy
               ? "Setting it up…"
               : on
-                ? "Allowed on this computer. It stays allowed until you turn this off."
-                : "Let this agent read and change files here, and run commands."}
+                ? allowed
+                : "Let this agent read and change files here, and run commands. Turning this on restarts the agent, which takes a couple of minutes."}
         </div>
       </div>
-      <Toggle on={on === true} onChange={(v) => void toggle(v)} />
+      <Toggle on={on === true} disabled={busy} onChange={(v) => void toggle(v)} />
     </div>
   );
 }
@@ -1481,7 +1599,7 @@ function Settings(): ReactNode {
           />
         </div>
 
-        <LocalAccess agent={info?.name ?? agent.name} url={agent.url} />
+        <LocalAccess id={agent.id} agent={info?.name ?? agent.name} url={agent.url} />
 
         <LocalPermissions />
 
