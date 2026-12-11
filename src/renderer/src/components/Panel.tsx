@@ -1353,6 +1353,19 @@ const RESTART_POLL_MS = 5_000;
 const RESTART_BOUND_MS = 3 * 60_000;
 /** What the row says when setting up fails without a reason of its own. */
 const PROVISION_FAILED = "Could not connect it to this computer.";
+/**
+ * What the row says when withdrawing the permission was refused or did not
+ * answer (KYB-715). "May": a revoke that timed out may still have been applied.
+ */
+const REVOKE_FAILED = "Could not turn this off. The agent may still be allowed on this computer.";
+/** What the row says while it asks the control plane (KYB-715). */
+const CHECKING = "Checking whether this agent is allowed on this computer…";
+/**
+ * What the row says when it could not ask (KYB-715): no session, a non-2xx, or
+ * a request that failed. One sentence for all three, though reopening Settings
+ * cannot help the first.
+ */
+const CHECK_FAILED = "Could not check whether this agent is allowed on this computer. Close and reopen Settings to try again.";
 
 /**
  * One switch for "this agent may work on this computer".
@@ -1364,7 +1377,12 @@ const PROVISION_FAILED = "Could not connect it to this computer.";
  * two screens is a setup that will be done wrong or not at all.
  */
 function LocalAccess({ id, agent, url }: { id: string; agent: string; url?: string }): ReactNode {
-  const [on, setOn] = useState<boolean | null>(null);
+  // Whether the agent is allowed here, as the control plane last answered:
+  // "checking" until it does, and null when it could not be asked or did not
+  // answer (KYB-715). Neither is "not allowed", and the switch is disabled for
+  // both, because pressing a switch whose state is unknown either restarts the
+  // agent for a setup it may not need or withdraws a permission nobody can see.
+  const [on, setOn] = useState<boolean | null | "checking">("checking");
   const [error, setError] = useState<string | null>(null);
   const [restart, setRestart] = useState<RestartState>(null);
   // The agents, by id, with a call from this row still in flight (KYB-705).
@@ -1392,7 +1410,11 @@ function LocalAccess({ id, agent, url }: { id: string; agent: string; url?: stri
 
   useEffect(() => {
     let live = true;
-    void window.studio?.localAccess(agent).then((v) => live && setOn(v));
+    setOn("checking");
+    void Promise.resolve(window.studio?.localAccess(agent) ?? null).then(
+      (v) => live && setOn(v),
+      () => live && setOn(null),
+    );
     return () => {
       live = false;
     };
@@ -1487,8 +1509,20 @@ function LocalAccess({ id, agent, url }: { id: string; agent: string; url?: stri
         // being watched is no longer this switch's to report.
         stopWatching();
         setRestart(null);
-        await window.studio!.revokeLocal(agent);
+        // A refusal answers false and a network failure or timeout rejects.
+        // Either way the permission may still stand, so the switch stays on
+        // and says so (KYB-715).
+        let ok: boolean;
+        try {
+          ok = await window.studio!.revokeLocal(agent);
+        } catch {
+          ok = false;
+        }
         if (stale()) return;
+        if (!ok) {
+          setError(REVOKE_FAILED);
+          return;
+        }
         setOn(false);
       }
     } finally {
@@ -1515,12 +1549,20 @@ function LocalAccess({ id, agent, url }: { id: string; agent: string; url?: stri
             ? error
             : busy
               ? "Setting it up…"
-              : on
-                ? allowed
-                : "Let this agent read and change files here, and run commands. Turning this on restarts the agent, which takes a couple of minutes."}
+              : on === "checking"
+                ? CHECKING
+                : on === null
+                  ? CHECK_FAILED
+                  : on
+                    ? allowed
+                    : "Let this agent read and change files here, and run commands. Turning this on restarts the agent, which takes a couple of minutes."}
         </div>
       </div>
-      <Toggle on={on === true} disabled={busy} onChange={(v) => void toggle(v)} />
+      <Toggle
+        on={on === true}
+        disabled={busy || on === "checking" || on === null}
+        onChange={(v) => void toggle(v)}
+      />
     </div>
   );
 }

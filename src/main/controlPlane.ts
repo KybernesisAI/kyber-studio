@@ -2054,10 +2054,18 @@ export async function provisionLocalAccess(input: {
   return { ok: true, restarted: result.restarted };
 }
 
-/** Whether this agent is already allowed to work on this machine. */
-export async function localAccessGranted(agent: string): Promise<boolean> {
+/**
+ * Whether this agent is already allowed to work on this machine: `true` or
+ * `false` only when the control plane answered with its grant list, and `null`
+ * when there is no session, the request failed, it answered non-2xx, or its
+ * body could not be read (KYB-715). None of those is "no grant", and reading
+ * them as one showed a standing permission as withdrawn. If reading the
+ * session itself throws, the call rejects instead; the row treats a rejection
+ * the same as `null`.
+ */
+export async function localAccessGranted(agent: string): Promise<boolean | null> {
   const s = await activeSession();
-  if (!s?.bundle) return false;
+  if (!s?.bundle) return null;
   try {
     const res = await fetch(
       `${issuer()}/api/local-exec/grant?deviceId=${encodeURIComponent(deviceId())}`,
@@ -2066,11 +2074,11 @@ export async function localAccessGranted(agent: string): Promise<boolean> {
         signal: AbortSignal.timeout(20_000),
       },
     );
-    if (!res.ok) return false;
+    if (!res.ok) return null;
     const body = (await res.json()) as { grants?: { agent: string }[] };
     return (body.grants ?? []).some((g) => g.agent === agent);
   } catch {
-    return false;
+    return null;
   }
 }
 
