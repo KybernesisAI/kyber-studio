@@ -16,8 +16,9 @@ import {
  * What this diagnostic exists to catch.
  *
  * On Linux, `safeStorage.isEncryptionAvailable()` does not say which backend
- * Chromium chose, and `basic_text` "encrypts" with a hard-coded public key. On
- * Electron 34.5.8 it answers `false` there (measured, KYB-592); it answers
+ * Chromium chose. `basic_text` can only "encrypt" with a key compiled into the
+ * binary, and on Electron 34.5.8 it does not do even that by default:
+ * availability answers `false` there (measured, KYB-592). It answers
  * `true` on `basic_text` only after `safeStorage.setUsePlainTextEncryption(true)`,
  * which the app never calls. The fakes below that pair `available: true` with
  * `basic_text` are that state, kept as the adversarial case: they prove the

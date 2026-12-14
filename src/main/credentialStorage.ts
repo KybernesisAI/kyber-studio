@@ -17,6 +17,13 @@
  * readable by anyone holding the file. The `basic_text` check in
  * `canProtectWith` is the guard against that state (see `WEAK_BACKENDS`).
  *
+ * Electron's own `safe-storage.md` says items on `basic_text` are encrypted
+ * with a hardcoded password. That describes the state after
+ * `setUsePlainTextEncryption(true)`: in 34.5.8 `IsEncryptionAvailable()` in
+ * `shell/browser/api/electron_api_safe_storage.cc` answers `true` on
+ * `basic_text` only when that flag is set. Do not "fix" this header from the
+ * docs.
+ *
  * No Electron import: the `safeStorage` object is passed in. That keeps the
  * logic loadable by `node --test`, which is the difference between this being
  * tested and being hoped at.
@@ -145,7 +152,7 @@ const WEAK_BACKENDS = new Set(["basic_text"]);
  *
  * On Electron 34.5.8 `isEncryptionAvailable()` already answers `false` on
  * `basic_text` (measured, KYB-592), so for this app as it ships the name
- * changes no outcome. It is checked anyway, and before availability, because
+ * changes no answer. It is checked anyway, and before availability, because
  * availability answers `true` on `basic_text` once
  * `safeStorage.setUsePlainTextEncryption(true)` has been called, and a secret
  * sealed then is readable by anyone holding the file. Nothing in this app calls
