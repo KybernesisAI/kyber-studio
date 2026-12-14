@@ -15,11 +15,13 @@ import {
 /**
  * What this diagnostic exists to catch.
  *
- * `safeStorage.isEncryptionAvailable()` returns true on Linux even when the
- * chosen backend is `basic_text`, which "encrypts" with a hard-coded public
- * key. Nothing in the app has ever asked which backend was selected, so the
- * weak case has been invisible: the promise in controlPlane.ts is kept on some
- * machines and quietly broken on others, and we cannot tell which is which.
+ * On Linux, `safeStorage.isEncryptionAvailable()` does not say which backend
+ * Chromium chose, and `basic_text` "encrypts" with a hard-coded public key. On
+ * Electron 34.5.8 it answers `false` there (measured, KYB-592); it answers
+ * `true` on `basic_text` only after `safeStorage.setUsePlainTextEncryption(true)`,
+ * which the app never calls. The fakes below that pair `available: true` with
+ * `basic_text` are that state, kept as the adversarial case: they prove the
+ * decision comes from the backend name and not from availability.
  *
  * Two layers are tested here, and the split matters. `credentialStoreCanProtect`
  * is pure and unmemoised, so it carries the platform-by-backend matrix — the
@@ -348,7 +350,9 @@ test("the whole report is one line", () => {
  */
 
 test("on Linux a basic_text backend cannot protect anything, whatever availability claims", () => {
-  // The whole lane in one assertion: availability said yes, the answer is no.
+  // Availability says yes on basic_text only after setUsePlainTextEncryption(true),
+  // which the app never calls (Electron 34.5.8 says no by default). Even then
+  // the answer is no: the backend name decides.
   assert.equal(
     credentialStoreCanProtect(fakeSafeStorage({ available: true, backend: "basic_text" }), {
       platform: "linux",
@@ -371,9 +375,9 @@ test("on Linux the weak check runs first, so a machine that cannot protect is ne
   );
 
   assert.equal(answer, false);
-  // Asking availability is what raises an unlock dialog; reading the name is
-  // free. If this reads 1, the order has swapped and the fix now costs a prompt
-  // on exactly the machines it cannot help.
+  // Zero asks is what proves the name decided on its own. If this reads 1, the
+  // order has swapped, and a runtime where availability answers true on
+  // basic_text (setUsePlainTextEncryption(true)) would be one step from trusted.
   assert.equal(asks, 0);
 });
 

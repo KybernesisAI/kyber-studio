@@ -8,8 +8,10 @@ import { mainProcess, pinPlatform } from "./helpers/mcp-main.mjs";
  *
  * `basic_text` is Chromium's last resort, a key compiled into the binary. The
  * availability answer is `false` from the backend name alone, and
- * `isEncryptionAvailable()` is never asked: it answers `true` there, which is
- * why the mock below says `true` too. Unlocking is impossible and restarting
+ * `isEncryptionAvailable()` is never asked. The mock below answers `true`, the
+ * state `safeStorage.setUsePlainTextEncryption(true)` produces (Electron 34.5.8
+ * answers `false` by default, KYB-592), so the wording is shown to come from
+ * the name and not from availability. Unlocking is impossible and restarting
  * gives the same answer, so a remedy that says to unlock is wrong advice.
  *
  * All six messages, each through the path a person reaches it by: the Connect

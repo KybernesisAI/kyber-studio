@@ -5,13 +5,16 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 /**
- * The machine that reports it can encrypt and cannot.
+ * A `basic_text` machine whose availability answer says yes.
  *
  * `basic_text` is Chromium's last-resort backend: a key compiled into the binary,
- * identical on every install. `isEncryptionAvailable()` answers `true` on it, so
- * before KYB-603 a keyring-less Linux box passed the one check that guards every
- * secret Studio writes — and persisted both the session token and every MCP
- * provider key in a form anyone holding the file can read.
+ * identical on every install. On Electron 34.5.8 `isEncryptionAvailable()`
+ * answers `false` there and `encryptString` throws (measured, KYB-592); it
+ * answers `true` only after `safeStorage.setUsePlainTextEncryption(true)`, which
+ * the app never calls. This file mocks that state, the adversarial one: if the
+ * session and MCP layers trusted availability rather than the backend name, it
+ * is the state in which they would persist secrets anyone holding the file can
+ * read.
  *
  * This file is the counterpart to `credential-availability.test.mjs`, which is
  * the same two layers on a machine with a REAL backend. Two files rather than
@@ -51,7 +54,8 @@ mock.module("electron", {
   exports: {
     app: { getPath: () => dir },
     safeStorage: {
-      // The lie this ticket is about: "yes, I can encrypt."
+      // "Yes, I can encrypt": what basic_text answers after
+      // setUsePlainTextEncryption(true). Electron 34.5.8 says no by default.
       isEncryptionAvailable: () => {
         availabilityAsks += 1;
         return true;
@@ -122,9 +126,9 @@ test("a stored session is refused because of the BACKEND, and the OS is never as
 
   // The name was read — so the decision went through the weak-backend path.
   assert.equal(backendReads, 1, `read the backend name ${backendReads} time(s)`);
-  // And availability was never asked, which is the question that raises an
-  // unlock dialog. If this reads 1 the two checks have been reordered and the
-  // fix now costs a prompt on exactly the machines it cannot help.
+  // And availability was never asked, so the name decided on its own. If this
+  // reads 1 the two checks have been reordered, and availability's yes above
+  // would be one step from trusted.
   assert.equal(availabilityAsks, 0, `asked the OS ${availabilityAsks} time(s)`);
 
   // The file is left alone, not deleted. Ignoring it is this ticket's scope;
