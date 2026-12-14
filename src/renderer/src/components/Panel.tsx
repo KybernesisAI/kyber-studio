@@ -1645,8 +1645,11 @@ function Settings(): ReactNode {
             nickname is edited just above and can change from another device,
             and the agent's own name only arrives once it has answered; a key
             that moves asks the plane about a name the grant was never
-            recorded under. The fallback is the nickname, as saveAgentProfile
-            uses, not the id: grants are recorded under a name. */}
+            recorded under. `registeredName` is always set: the agent list
+            (store.ts) is the only place an agent is built, and it copies the
+            plane's own name. The fallback is defensive, and is the nickname,
+            as saveAgentProfile uses, not the id: grants are recorded under a
+            name. */}
         <LocalAccess id={agent.id} agent={agent.registeredName ?? agent.name} url={agent.url} />
 
         <LocalPermissions />
