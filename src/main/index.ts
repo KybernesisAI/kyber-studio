@@ -90,10 +90,13 @@ app.enableSandbox();
  * Say which credential store the OS gave us — once, and only once there is a
  * window to say it behind.
  *
- * On Linux `isEncryptionAvailable()` answers true even when the backend is
- * `basic_text`, a hard-coded key shared by every install, so the promise in
- * controlPlane.ts can be broken on a machine that looks fine from inside the
- * app. Asking the second question is how we find out which machines those are.
+ * On Linux `isEncryptionAvailable()` does not say which store Chromium chose;
+ * the backend name does. It is chosen at startup, before any keyring is
+ * contacted, so it tells a machine where Chromium chose no keyring at all
+ * (`basic_text`: `--password-store=basic`, or a desktop Chromium has no
+ * keyring backend for) from one where it chose a keyring, which may be locked
+ * or absent. It does not say whether a keyring exists. credentialStorage.ts
+ * records what Electron 34.5.8 does on `basic_text`.
  */
 const reportCredentialStorage = createCredentialStorageReporter(safeStorage);
 
@@ -269,7 +272,7 @@ if (!gotTheLock) {
     //
     // What makes that safe is one positive fact, not a list of absences: the
     // ONLY reader of `argv` in this app is `readPasswordStoreOverride`
-    // (credentialStorage.ts:63), and it reports whether `--password-store` was
+    // (credentialStorage.ts:221), and it reports whether `--password-store` was
     // set — a Chromium switch consumed at process start, which a process already
     // running could not retroactively honour anyway. Nothing else reads `argv`,
     // and nothing in src/main reads `process.cwd()`.

@@ -2,23 +2,27 @@
  * Report which credential store the OS actually gave us.
  *
  * @remarks
- * `safeStorage.isEncryptionAvailable()` is the only question the app has ever
- * asked, and on Linux it is not a sufficient one. It returns `true` even when
- * Chromium fell back to the `basic_text` backend, which "encrypts" with a
- * hard-coded public key — so a machine with no usable keyring answers exactly
- * like a machine with a real one. `controlPlane.ts` promises never to fall
- * back to plaintext silently, and on that machine the promise is broken
- * silently, which is the worst of both.
+ * On Linux, `safeStorage.isEncryptionAvailable()` does not say which store
+ * Chromium chose, and `getSelectedStorageBackend()` does. This file asks both.
+ * It reports the backend name at launch, and it **decides** from the two
+ * whether a secret may be persisted: `isCredentialStoreAvailable` is the answer
+ * `controlPlane.ts` and `localMcp.ts` consult before writing one.
  *
- * `getSelectedStorageBackend()` is the second question. Asking both and
- * printing the answers side by side is the entire contribution of this file:
- * the disagreement between them is the defect, and until now nothing in the
- * running app could see it.
+ * What Electron 34.5.8 does on the `basic_text` fallback, measured on Linux
+ * Mint (KYB-592): the backend reads `basic_text`, `isEncryptionAvailable()`
+ * answers `false`, and `encryptString` throws. 34.5.8 is the only Electron
+ * this project has resolved to. Availability answers `true` on `basic_text`
+ * only after `safeStorage.setUsePlainTextEncryption(true)`, which nothing in
+ * this app calls; from then on it seals with a key compiled into the binary,
+ * readable by anyone holding the file. The `basic_text` check in
+ * `canProtectWith` is the guard against that state (see `WEAK_BACKENDS`).
  *
- * **This measures, it does not decide.** Nothing here changes what is stored,
- * where, or under what conditions. What to *do* about a weak backend — refuse
- * to persist, force a different store, keep secrets by reference — is a
- * policy question, and it is deliberately somewhere else.
+ * Electron's own `safe-storage.md` says items on `basic_text` are encrypted
+ * with a hardcoded password. That describes the state after
+ * `setUsePlainTextEncryption(true)`: in 34.5.8 `IsEncryptionAvailable()` in
+ * `shell/browser/api/electron_api_safe_storage.cc` answers `true` on
+ * `basic_text` only when that flag is set. Do not "fix" this header from the
+ * docs.
  *
  * No Electron import: the `safeStorage` object is passed in. That keeps the
  * logic loadable by `node --test`, which is the difference between this being
@@ -130,11 +134,13 @@ export function credentialStoreAnswer(
 }
 
 /**
- * Backends that report success while providing no real protection.
+ * Backends that cannot protect a secret, whatever availability answers.
  *
  * `basic_text` is Chromium's last resort: a hard-coded key compiled into the
  * binary, identical on every machine on earth. Anything sealed with it is
- * readable by anyone holding the file.
+ * readable by anyone holding the file. On Electron 34.5.8 it reports itself
+ * unavailable and refuses to encrypt; it seals with that key only after
+ * `safeStorage.setUsePlainTextEncryption(true)`.
  */
 const WEAK_BACKENDS = new Set(["basic_text"]);
 
@@ -142,19 +148,22 @@ const WEAK_BACKENDS = new Set(["basic_text"]);
  * Decide whether the OS credential store can actually protect a secret.
  *
  * @remarks
- * Two questions, and the ORDER of them is load-bearing.
+ * Two questions: the backend name first, then availability.
  *
- * `isEncryptionAvailable()` is not sufficient on Linux. It answers `true` when
- * Chromium has fallen back to `basic_text`, so a machine with no usable keyring
- * answers exactly like a machine with a real one. The backend name is the second
- * question and the only one that separates them.
+ * On Electron 34.5.8 `isEncryptionAvailable()` already answers `false` on
+ * `basic_text` (measured, KYB-592), so for this app as it ships the name
+ * changes no answer. It is checked anyway, and before availability, because
+ * availability answers `true` on `basic_text` once
+ * `safeStorage.setUsePlainTextEncryption(true)` has been called, and a secret
+ * sealed then is readable by anyone holding the file. Nothing in this app calls
+ * it. The check means that if anything ever does, this function still says no
+ * on `basic_text`, decided from the name alone without trusting availability;
+ * the ask-count tests pin exactly that.
  *
- * The name is asked **first**, because asking it is free. Measured on Linux Mint,
- * Electron 34.5.8, keyring locked: six calls to `getSelectedStorageBackend()`
- * over thirty seconds raised no dialog, while the first call to
- * `isEncryptionAvailable()` raised one immediately. So a machine that cannot
- * protect anything is never asked the question that opens a keyring. Fewer
- * prompts and less plaintext together — this is not a trade.
+ * Reading the name first costs nothing on any backend. Measured on Linux Mint,
+ * Electron 34.5.8, `gnome_libsecret` keyring locked: six calls to
+ * `getSelectedStorageBackend()` over thirty seconds raised no dialog, while the
+ * first call to `isEncryptionAvailable()` raised one immediately (KYB-590).
  *
  * Off Linux the name is never asked at all. `getSelectedStorageBackend()` is a
  * Linux-only API and `isEncryptionAvailable()` is trustworthy on macOS and
