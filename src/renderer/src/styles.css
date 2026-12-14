@@ -132,7 +132,9 @@ body {
 }
 
 button { font: inherit; color: inherit; border: 0; background: none; cursor: pointer; }
-input, textarea { font: inherit; color: inherit; }
+/* `select` too: without it a dropdown keeps the browser's control colour, black
+   on `.input`'s dark box (1.39:1), and the browser's font (KYB-714). */
+input, textarea, select { font: inherit; color: inherit; }
 ::selection { background: color-mix(in srgb, var(--accent) 30%, transparent); }
 
 /* ── App shell ─────────────────────────────────────────────────────── */
