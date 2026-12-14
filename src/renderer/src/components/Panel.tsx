@@ -1641,7 +1641,12 @@ function Settings(): ReactNode {
           />
         </div>
 
-        <LocalAccess id={agent.id} agent={info?.name ?? agent.name} url={agent.url} />
+        {/* Keyed on the control plane's name for the agent, as every other
+            plane-facing call is (KYB-716). The nickname is edited just above
+            and can change from another device, and the agent's own name only
+            arrives once it has answered; a key that moves asks the plane
+            about a name the grant was never recorded under. */}
+        <LocalAccess id={agent.id} agent={agent.registeredName ?? agent.name} url={agent.url} />
 
         <LocalPermissions />
 
