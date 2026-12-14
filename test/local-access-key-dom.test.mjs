@@ -4,9 +4,9 @@ import { JSDOM } from "jsdom";
 
 /**
  * KYB-716: "Work on this computer" asks the control plane about the agent's
- * registered name, the one every other plane-facing call uses, not the
- * nickname (which is edited in the same panel) or the agent's own report of
- * its name (which arrives after the row has mounted).
+ * registered name, not the nickname (which is edited in the same panel) or
+ * the agent's own report of its name (which arrives after the row has
+ * mounted).
  *
  * `LocalAccess` is MOUNTED in Settings with a stubbed `window.studio`, as
  * `local-access-failures-dom.test.mjs` does. Every string the row hands to
