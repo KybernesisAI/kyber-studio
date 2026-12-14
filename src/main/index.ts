@@ -93,10 +93,10 @@ app.enableSandbox();
  * On Linux `isEncryptionAvailable()` does not say which store Chromium chose;
  * the backend name does. It is chosen at startup, before any keyring is
  * contacted, so it tells a machine where Chromium chose no keyring at all
- * (`basic_text`: `--password-store=basic`, or a desktop it does not recognise)
- * from one where it chose a keyring, which may be locked or absent. It does
- * not say whether a keyring exists. credentialStorage.ts records what Electron
- * 34.5.8 does on `basic_text`.
+ * (`basic_text`: `--password-store=basic`, or a desktop Chromium has no
+ * keyring backend for) from one where it chose a keyring, which may be locked
+ * or absent. It does not say whether a keyring exists. credentialStorage.ts
+ * records what Electron 34.5.8 does on `basic_text`.
  */
 const reportCredentialStorage = createCredentialStorageReporter(safeStorage);
 
