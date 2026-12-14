@@ -127,8 +127,8 @@ test("a stored session is refused because of the BACKEND, and the OS is never as
   // The name was read — so the decision went through the weak-backend path.
   assert.equal(backendReads, 1, `read the backend name ${backendReads} time(s)`);
   // And availability was never asked, so the name decided on its own. If this
-  // reads 1 the two checks have been reordered, and availability's yes above
-  // would be one step from trusted.
+  // reads 1 the two checks have been reordered, and the decision now consults
+  // the answer the mock above says yes to.
   assert.equal(availabilityAsks, 0, `asked the OS ${availabilityAsks} time(s)`);
 
   // The file is left alone, not deleted. Ignoring it is this ticket's scope;

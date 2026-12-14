@@ -375,9 +375,9 @@ test("on Linux the weak check runs first, so a machine that cannot protect is ne
   );
 
   assert.equal(answer, false);
-  // Zero asks is what proves the name decided on its own. If this reads 1, the
-  // order has swapped, and a runtime where availability answers true on
-  // basic_text (setUsePlainTextEncryption(true)) would be one step from trusted.
+  // Zero asks is what proves the name decided on its own. If this reads 1,
+  // availability was consulted on basic_text, and availability is the answer
+  // setUsePlainTextEncryption(true) turns into a yes.
   assert.equal(asks, 0);
 });
 
