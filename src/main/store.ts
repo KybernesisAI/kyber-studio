@@ -18,7 +18,9 @@ import { writeAtomic } from "./atomicWrite";
 
 function file(name: string): string {
   const dir = app.getPath("userData");
-  if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
+  // Electron normally creates userData itself, as 0700. If it has not, create
+  // it the same way rather than at whatever the umask allows (0755 under 022).
+  if (!existsSync(dir)) mkdirSync(dir, { recursive: true, mode: 0o700 });
   return join(dir, name);
 }
 
@@ -34,7 +36,11 @@ export function saveState(name: string, value: unknown): void {
   try {
     // Atomic, and it tidies up after itself when it cannot be — see
     // ./atomicWrite for why the rename matters and what a failure leaves.
-    writeAtomic(file(name), JSON.stringify(value));
+    // 0600: the state files hold conversations, so they are owner-only like
+    // the app's other files, not just inside an owner-only directory (KYB-639).
+    // Every save republishes the mode, so a file left at 0644 by an older
+    // version is narrowed on its next save.
+    writeAtomic(file(name), JSON.stringify(value), { mode: 0o600 });
   } catch (error) {
     // Losing a save is survivable; crashing on one is not. But a lost save
     // must at least be visible to whoever reads the log (KYB-621).

@@ -156,9 +156,10 @@ export function renameWithRetry(
  *    first created.
  *
  * Callers that pass no mode keep exactly the previous behaviour, including the
- * stale temp being written THROUGH rather than removed. `saveState` is such a
- * caller: app state is not secret, wants no `0600`, and its existing tests pin
- * that path.
+ * stale temp being written THROUGH rather than removed. No caller in `src/`
+ * takes that path today: `saveState` did until KYB-639, which made the state
+ * files `0600` because they hold conversations. The path stays, and
+ * `test/atomic-write.test.mjs` still pins it by calling `writeAtomic` directly.
  *
  * **That coupling is incidental, and worth saying out loud.** `options.mode`
  * currently selects the safer write path as well as the permissions, so a
