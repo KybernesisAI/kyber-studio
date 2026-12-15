@@ -51,8 +51,6 @@ export function appMenuTemplate(platform: NodeJS.Platform): MenuItemConstructorO
       submenu: [
         { role: "about" },
         { type: "separator" },
-        { role: "services" },
-        { type: "separator" },
         { role: "hide" },
         { role: "hideOthers" },
         { role: "unhide" },
