@@ -11,13 +11,14 @@ import { withoutComments } from "../scripts/lib/preload-shape.mjs";
  * Reload, Force Reload and Toggle Developer Tools, never ships (KYB-585).
  *
  * Electron installs that default whenever an app does not set a menu, and
- * nothing fails when it does: the app simply grows a View menu and a working
- * Ctrl+Shift+I. So the guarantee is held here in three parts:
+ * nothing fails when it does: the app simply grows those items and a working
+ * Ctrl+Shift+I. Studio's menu is the default with them taken out, so the
+ * guarantee is held here in three parts:
  *
- * - the template, per platform, from any host: no Reload, Force Reload,
- *   DevTools or View menu anywhere; no menu at all on Linux and Windows; and
- *   on macOS an Edit menu, because text editing is menu-driven there;
- * - `installAppMenu` hands Electron exactly that, `null` included;
+ * - the template, per platform, from any host: File (the app menu on macOS)
+ *   with Quit, Edit, a View with zoom and full screen only, Window, and no
+ *   Help; and nowhere a Reload, Force Reload, DevTools or `viewMenu` role;
+ * - `installAppMenu` builds that template and sets it;
  * - `src/main/index.ts` calls `installAppMenu()` before its first
  *   `createWindow()`. Deleting that call is the one quiet way to bring the
  *   default menu back.
@@ -53,47 +54,53 @@ function rolesIn(items) {
 // `viewmenu` expands to Reload, Force Reload and Toggle Developer Tools, so it
 // is as forbidden as they are.
 const FORBIDDEN = ["reload", "forcereload", "toggledevtools", "viewmenu"];
+const PLATFORMS = ["linux", "win32", "darwin"];
 
-for (const platform of ["linux", "win32", "darwin"]) {
-  test(`${platform}: the menu offers no Reload, Force Reload, DevTools or View menu`, () => {
+/** The top-level menu whose role or label is `name`, case-insensitively. */
+function menuNamed(template, name) {
+  return template.find((item) => (item.role ?? item.label)?.toLowerCase() === name);
+}
+
+for (const platform of PLATFORMS) {
+  test(`${platform}: the menu offers no Reload, Force Reload, DevTools or View role`, () => {
     const found = rolesIn(appMenuTemplate(platform)).filter((role) => FORBIDDEN.includes(role));
     assert.deepEqual(found, [], `forbidden roles in the ${platform} menu`);
   });
-}
 
-for (const platform of ["linux", "win32"]) {
-  test(`${platform}: there is no menu, so no menu bar in the window`, () => {
-    assert.equal(appMenuTemplate(platform), null);
+  test(`${platform}: the menus are ${platform === "darwin" ? "the app menu" : "File"}, Edit, View and Window, with no Help`, () => {
+    const names = appMenuTemplate(platform).map((item) => (item.role ?? item.label).toLowerCase());
+    assert.deepEqual(names, [platform === "darwin" ? "appmenu" : "filemenu", "editmenu", "view", "windowmenu"]);
   });
-}
 
-test("darwin: an Edit menu keeps undo, redo, cut, copy, paste and select all", () => {
-  const template = appMenuTemplate("darwin");
-  assert.ok(Array.isArray(template), "darwin must get a menu: with none, Copy and Paste stop working there");
-  const edit = template.find((item) => item.role?.toLowerCase() === "editmenu");
-  assert.ok(edit, "darwin's menu has no Edit menu");
-  const roles = rolesIn(edit.submenu);
-  for (const role of ["undo", "redo", "cut", "copy", "paste", "selectall"]) {
-    assert.ok(roles.includes(role), `the Edit menu has no ${role}`);
-  }
-});
+  test(`${platform}: Quit is in the ${platform === "darwin" ? "app" : "File"} menu`, () => {
+    const first = appMenuTemplate(platform)[0];
+    assert.ok(rolesIn(first.submenu).includes("quit"), `no quit role in the ${platform} ${first.role} menu`);
+  });
 
-test("installAppMenu sets no menu on Linux and Windows", () => {
-  for (const platform of ["linux", "win32"]) {
+  test(`${platform}: Edit keeps undo, redo, cut, copy, paste and select all`, () => {
+    const edit = menuNamed(appMenuTemplate(platform), "editmenu");
+    assert.ok(edit, `the ${platform} menu has no Edit menu`);
+    const roles = rolesIn(edit.submenu);
+    for (const role of ["undo", "redo", "cut", "copy", "paste", "selectall"]) {
+      assert.ok(roles.includes(role), `the ${platform} Edit menu has no ${role}`);
+    }
+  });
+
+  test(`${platform}: View has zoom and full screen, and nothing else`, () => {
+    const view = menuNamed(appMenuTemplate(platform), "view");
+    assert.ok(view, `the ${platform} menu has no View menu`);
+    assert.deepEqual(rolesIn(view.submenu), ["resetzoom", "zoomin", "zoomout", "togglefullscreen"]);
+  });
+
+  test(`installAppMenu builds and sets the ${platform} template`, () => {
     calls.length = 0;
     installAppMenu(platform);
-    assert.deepEqual(calls, [["setApplicationMenu", null]], platform);
-  }
-});
-
-test("installAppMenu sets the darwin template on macOS", () => {
-  calls.length = 0;
-  installAppMenu("darwin");
-  assert.deepEqual(calls, [
-    ["buildFromTemplate", appMenuTemplate("darwin")],
-    ["setApplicationMenu", built],
-  ]);
-});
+    assert.deepEqual(calls, [
+      ["buildFromTemplate", appMenuTemplate(platform)],
+      ["setApplicationMenu", built],
+    ]);
+  });
+}
 
 test("src/main/index.ts installs the menu before it opens the first window", () => {
   // Read as text with comments stripped, as test/renderer-sandbox.test.mjs
