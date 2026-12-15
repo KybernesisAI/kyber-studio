@@ -4,6 +4,7 @@ import { registerUpdater } from "./updater";
 import { join } from "node:path";
 import { BrowserWindow, app, safeStorage, shell } from "electron";
 import { electronApp, is, optimizer, platform } from "@electron-toolkit/utils";
+import { installAppMenu } from "./appMenu";
 import { registerIpc } from "./ipc";
 import { leaveLocalExec, setLocalExecWindow, startLocalExec, stopLocalExec } from "./localExec";
 import { createCredentialStorageReporter } from "./credentialStorage";
@@ -305,6 +306,9 @@ if (!gotTheLock) {
     registerUpdater(() => mainWindow);
     startLocalExec();
     app.on("browser-window-created", (_, window) => optimizer.watchWindowShortcuts(window));
+    // Before the first window, so Electron's default menu, with its Reload and
+    // Toggle Developer Tools, is never what a window opens with (KYB-585).
+    installAppMenu();
     createWindow();
     // Load the speech model in the background so the first dictation is not the
     // one that waits for it. Silent on failure: nobody asked for anything yet.
