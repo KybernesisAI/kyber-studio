@@ -12,8 +12,10 @@ import type { MenuItemConstructorOptions } from "electron";
  * and Ctrl+Shift+I (Alt+Cmd+I on macOS) opens DevTools in a packaged build.
  * Studio is not meant to offer any of those to the people using it.
  *
- * So Studio keeps a menu on every platform, and it is Electron's default with
- * those items taken out:
+ * So Studio keeps a menu on every platform, built from Electron's default and
+ * trimmed to the items below. Beyond the three above, that also drops Edit's
+ * Delete and Window's Zoom everywhere, and on macOS Paste and Match Style,
+ * Substitutions, Speech, Services, Bring All to Front and the File menu:
  *
  * - **File** (Linux and Windows): Quit. On Linux the role carries Ctrl+Q; on
  *   Windows it is Exit with no shortcut, as in Electron's own default.
