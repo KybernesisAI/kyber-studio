@@ -12,10 +12,11 @@ import { fileURLToPath } from "node:url";
  * a release. test/app-menu.test.mjs checks the template; this checks the two
  * ways it could still ship:
  *
- * - AC3: the real build, run without the flag, contains no developer role at
- *   all. The same build run WITH the flag must contain them, so this test can
- *   fail, and so the `define` in electron.vite.config.ts is known to reach
- *   src/main/appMenu.ts under the name it uses.
+ * - AC3: the real build, run without the flag, contains no developer role and
+ *   no reload-key listener at all. The same build run WITH the flag must
+ *   contain them, so this test can fail, and so the `define` in
+ *   electron.vite.config.ts is known to reach src/main/appMenu.ts under the
+ *   name it uses.
  * - AC4: no workflow in .github/workflows sets the flag.
  */
 
@@ -46,20 +47,24 @@ function buildMain(flag) {
   }
 }
 
-const DEVELOPER_ROLES = ["toggleDevTools", "forceReload", '"Developer"'];
+// The three developer-menu markers, and `reloadIgnoringCache`, which only the
+// reload-key listener calls.
+const DEVELOPER_ONLY = ["toggleDevTools", "forceReload", '"Developer"', "reloadIgnoringCache"];
 
-test("KYB-718 AC3: a build without the flag contains no Developer menu; a build with it does", () => {
+test("KYB-718 AC3: a build without the flag contains no Developer menu or reload keys; a build with it does", () => {
   const release = buildMain(undefined);
-  for (const needle of DEVELOPER_ROLES) {
+  for (const needle of DEVELOPER_ONLY) {
     assert.ok(!release.includes(needle), `an unflagged build contains ${needle}`);
   }
   // A value other than 1 is not the flag.
   const notOne = buildMain("true");
-  assert.ok(!notOne.includes("toggleDevTools"), `${FLAG}=true built a developer menu; only 1 should`);
+  for (const needle of DEVELOPER_ONLY) {
+    assert.ok(!notOne.includes(needle), `${FLAG}=true built ${needle}; only 1 should`);
+  }
 
   const developer = buildMain("1");
-  for (const needle of DEVELOPER_ROLES) {
-    assert.ok(developer.includes(needle), `${FLAG}=1 built no ${needle}, so the flag does not reach the menu`);
+  for (const needle of DEVELOPER_ONLY) {
+    assert.ok(developer.includes(needle), `${FLAG}=1 built no ${needle}, so the flag does not reach it`);
   }
 });
 

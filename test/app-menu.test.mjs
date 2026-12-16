@@ -172,3 +172,93 @@ test("KYB-718: installAppMenu sets the developer template in a developer build",
     ["setApplicationMenu", built],
   ]);
 });
+
+// KYB-718: in a developer build Ctrl+R and Ctrl+Shift+R must work, which the
+// toolkit's handler prevents in a packaged build. installDeveloperShortcuts
+// adds a listener that takes those keys and reloads; it exists only in a
+// developer build. Driven here with a stand-in window that records what the
+// listener does.
+function standInWindow() {
+  const listeners = [];
+  const did = [];
+  const window = {
+    webContents: {
+      on: (name, listener) => listeners.push([name, listener]),
+      reload: () => did.push("reload"),
+      reloadIgnoringCache: () => did.push("reloadIgnoringCache"),
+    },
+  };
+  /** Send one input through every before-input-event listener; true when one cancelled it. */
+  function press(input) {
+    let cancelled = false;
+    const event = { preventDefault: () => (cancelled = true) };
+    const full = { type: "keyDown", code: "KeyR", key: "r", control: false, meta: false, shift: false, alt: false, isAutoRepeat: false, ...input };
+    for (const [name, listener] of listeners) if (name === "before-input-event") listener(event, full);
+    return cancelled;
+  }
+  return { window, listeners, did, press };
+}
+
+test("KYB-718 AC8: only a developer build has the reload-key listener", async () => {
+  const unflagged = await import("../src/main/appMenu.ts");
+  assert.equal(unflagged.installDeveloperShortcuts, null, "the listener exists with the constant undefined");
+  assert.equal(flagFalse.installDeveloperShortcuts, null, "the listener exists with the flag false");
+  assert.equal(flagString.installDeveloperShortcuts, null, 'the listener exists with the flag "1" rather than true');
+  assert.equal(typeof flagged.installDeveloperShortcuts, "function");
+
+  const w = standInWindow();
+  flagged.installDeveloperShortcuts(w.window);
+  assert.deepEqual(w.listeners.map(([name]) => name), ["before-input-event"]);
+});
+
+const RELOAD_KEYS = [
+  ["Ctrl+R", { control: true }, "reload"],
+  ["Cmd+R", { meta: true }, "reload"],
+  ["Ctrl+Shift+R", { control: true, shift: true, key: "R" }, "reloadIgnoringCache"],
+  ["Cmd+Shift+R", { meta: true, shift: true, key: "R" }, "reloadIgnoringCache"],
+];
+
+for (const [name, input, expected] of RELOAD_KEYS) {
+  test(`KYB-718 AC8: in a developer build ${name} cancels the key and calls ${expected}() once`, () => {
+    const w = standInWindow();
+    flagged.installDeveloperShortcuts(w.window);
+    assert.equal(w.press(input), true, `${name} was not cancelled, so the menu accelerator could reload a second time`);
+    assert.deepEqual(w.did, [expected]);
+  });
+}
+
+const NOT_RELOAD_KEYS = [
+  ["the key-up of Ctrl+R", { type: "keyUp", control: true }],
+  ["an auto-repeat of Ctrl+R", { control: true, isAutoRepeat: true }],
+  ["Ctrl+Alt+R", { control: true, alt: true }],
+  ["plain R", {}],
+  ["Shift+R", { shift: true, key: "R" }],
+  ["Ctrl+T", { control: true, code: "KeyT", key: "t" }],
+  ["Ctrl+Shift+I", { control: true, shift: true, code: "KeyI", key: "I" }],
+  ["F5", { code: "F5", key: "F5" }],
+];
+
+for (const [name, input] of NOT_RELOAD_KEYS) {
+  test(`KYB-718 AC8: in a developer build ${name} neither reloads nor is cancelled`, () => {
+    const w = standInWindow();
+    flagged.installDeveloperShortcuts(w.window);
+    assert.equal(w.press(input), false, `${name} was cancelled`);
+    assert.deepEqual(w.did, [], `${name} reloaded`);
+  });
+}
+
+test("KYB-718 AC8: src/main/index.ts adds the reload-key listener to every window it creates", () => {
+  const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+  const code = withoutComments(readFileSync(join(root, "src/main/index.ts"), "utf8"));
+
+  assert.match(code, /import\s*\{[^}]*\binstallDeveloperShortcuts\b[^}]*\}\s*from\s*"\.\/appMenu"/, "index.ts does not import installDeveloperShortcuts");
+  const start = code.indexOf('app.on("browser-window-created"');
+  assert.notEqual(start, -1, "index.ts no longer handles browser-window-created");
+  const handler = code.slice(start, code.indexOf("});", start));
+  assert.match(handler, /optimizer\.watchWindowShortcuts\(window\)/, "the toolkit handler is no longer installed on each window");
+  assert.match(
+    handler,
+    /if\s*\(\s*installDeveloperShortcuts\s*\)\s*installDeveloperShortcuts\(window\)/,
+    "browser-window-created does not add installDeveloperShortcuts to the window, so a developer build's Ctrl+R stays swallowed",
+  );
+});

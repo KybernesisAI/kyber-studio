@@ -1,5 +1,5 @@
 import { Menu } from "electron";
-import type { MenuItemConstructorOptions } from "electron";
+import type { BrowserWindow, MenuItemConstructorOptions } from "electron";
 
 /**
  * The application menu Studio sets, so that Electron's default one never ships
@@ -54,10 +54,19 @@ import type { MenuItemConstructorOptions } from "electron";
  * bundler drops it, because it is guarded by the constant itself. No release
  * or preview workflow sets the flag, and a test fails if one does.
  *
- * One limit: in a flagged PACKAGED build, Developer → Reload works from the
- * menu but Ctrl+R and Ctrl+Shift+R do not, because the toolkit handler
- * swallows them in every packaged build. The toolkit does not handle
- * Ctrl+Shift+I, so that shortcut is left to the Toggle Developer Tools item.
+ * So the flag goes on a command that BUILDS: the packaging scripts,
+ * `npx electron-vite build`, `npm run dev`, or `npm run start`
+ * (`electron-vite preview` builds before it launches). Setting it when
+ * launching something already built, such as an AppImage, does nothing. Run
+ * from source, F12 opens DevTools without it.
+ *
+ * **Reload keys.** The toolkit handler swallows Ctrl+R and Ctrl+Shift+R
+ * (Cmd on macOS) in every packaged build, and that wins over the menu's own
+ * accelerators. So a developer build also gets `installDeveloperShortcuts`
+ * below, which `index.ts` adds to every window: it takes those two keys
+ * itself and reloads. The toolkit call is left as it is, so everything else
+ * it does, such as blocking the zoom keys, matches a release. The toolkit
+ * does not handle Ctrl+Shift+I, so that shortcut needs nothing extra.
  */
 
 /**
@@ -105,6 +114,32 @@ const DEVELOPER_MENU: MenuItemConstructorOptions | null =
     ? {
         label: "Developer",
         submenu: [{ role: "reload" }, { role: "forceReload" }, { type: "separator" }, { role: "toggleDevTools" }],
+      }
+    : null;
+
+/**
+ * Ctrl+R reloads and Ctrl+Shift+R force-reloads (Cmd on macOS), in a developer
+ * build only, or `null`.
+ *
+ * Needed because the toolkit's `watchWindowShortcuts` cancels any Ctrl/Cmd+R
+ * in a packaged build before the menu accelerator sees it. This listener
+ * cancels the key too and does the reload itself, so exactly one reload
+ * happens whatever the toolkit or the menu do. Auto-repeat is ignored, so
+ * holding the keys does not reload in a loop. Guarded by the build-time
+ * constant, like the Developer menu, so an unflagged build does not contain
+ * it.
+ */
+export const installDeveloperShortcuts: ((window: BrowserWindow) => void) | null =
+  typeof __KYBER_STUDIO_DEV_MENU__ === "boolean" && __KYBER_STUDIO_DEV_MENU__
+    ? (window) => {
+        const { webContents } = window;
+        webContents.on("before-input-event", (event, input) => {
+          if (input.type !== "keyDown" || input.isAutoRepeat) return;
+          if (input.code !== "KeyR" || !(input.control || input.meta) || input.alt) return;
+          event.preventDefault();
+          if (input.shift) webContents.reloadIgnoringCache();
+          else webContents.reload();
+        });
       }
     : null;
 
