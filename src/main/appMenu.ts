@@ -124,19 +124,22 @@ const DEVELOPER_MENU: MenuItemConstructorOptions | null =
  * Needed because the toolkit's `watchWindowShortcuts` cancels any Ctrl/Cmd+R
  * in a packaged build before the menu accelerator sees it. This listener
  * cancels the key too and does the reload itself, so exactly one reload
- * happens whatever the toolkit or the menu do. Auto-repeat is ignored, so
- * holding the keys does not reload in a loop. Guarded by the build-time
- * constant, like the Developer menu, so an unflagged build does not contain
- * it.
+ * happens whatever the toolkit or the menu do. Held keys are cancelled too
+ * but do not reload again: left uncancelled, each repeat would reach the
+ * menu's own Reload accelerator, and from source, where the toolkit does not
+ * cancel the key, holding Ctrl+R would reload in a loop. Guarded by the
+ * build-time constant, like the Developer menu, so an unflagged build does
+ * not contain it.
  */
 export const installDeveloperShortcuts: ((window: BrowserWindow) => void) | null =
   typeof __KYBER_STUDIO_DEV_MENU__ === "boolean" && __KYBER_STUDIO_DEV_MENU__
     ? (window) => {
         const { webContents } = window;
         webContents.on("before-input-event", (event, input) => {
-          if (input.type !== "keyDown" || input.isAutoRepeat) return;
+          if (input.type !== "keyDown") return;
           if (input.code !== "KeyR" || !(input.control || input.meta) || input.alt) return;
           event.preventDefault();
+          if (input.isAutoRepeat) return;
           if (input.shift) webContents.reloadIgnoringCache();
           else webContents.reload();
         });

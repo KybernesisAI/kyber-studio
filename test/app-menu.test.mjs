@@ -229,7 +229,6 @@ for (const [name, input, expected] of RELOAD_KEYS) {
 
 const NOT_RELOAD_KEYS = [
   ["the key-up of Ctrl+R", { type: "keyUp", control: true }],
-  ["an auto-repeat of Ctrl+R", { control: true, isAutoRepeat: true }],
   ["Ctrl+Alt+R", { control: true, alt: true }],
   ["plain R", {}],
   ["Shift+R", { shift: true, key: "R" }],
@@ -237,6 +236,20 @@ const NOT_RELOAD_KEYS = [
   ["Ctrl+Shift+I", { control: true, shift: true, code: "KeyI", key: "I" }],
   ["F5", { code: "F5", key: "F5" }],
 ];
+
+// A held key: cancelled, so the menu's own Reload accelerator cannot fire on
+// each repeat (from source the toolkit does not cancel it), but no reload.
+for (const [name, input] of [
+  ["an auto-repeat of Ctrl+R", { control: true, isAutoRepeat: true }],
+  ["an auto-repeat of Ctrl+Shift+R", { control: true, shift: true, key: "R", isAutoRepeat: true }],
+]) {
+  test(`KYB-718 AC8: in a developer build ${name} is cancelled and does not reload`, () => {
+    const w = standInWindow();
+    flagged.installDeveloperShortcuts(w.window);
+    assert.equal(w.press(input), true, `${name} was not cancelled, so the menu accelerator reloads on every repeat`);
+    assert.deepEqual(w.did, [], `${name} reloaded`);
+  });
+}
 
 for (const [name, input] of NOT_RELOAD_KEYS) {
   test(`KYB-718 AC8: in a developer build ${name} neither reloads nor is cancelled`, () => {
