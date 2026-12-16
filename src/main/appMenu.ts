@@ -36,10 +36,36 @@ import type { MenuItemConstructorOptions } from "electron";
  * source (`!app.isPackaged`), F12 still toggles DevTools: that comes from
  * `@electron-toolkit/utils`' `optimizer.watchWindowShortcuts`, installed on
  * every window in `index.ts`, which does this only in unpackaged builds. A
- * packaged build has no route to DevTools. A UAT that needs the DOM of a
- * packaged build will need a build flag or a remote debugging port, and this
- * file adds neither.
+ * packaged build has no menu item or shortcut that opens DevTools, unless it
+ * was built with the flag below. (Whether Electron's own
+ * `--remote-debugging-port` switch still works in a packaged build has not
+ * been measured; this file neither adds nor removes it.)
+ *
+ * **Developer builds (KYB-718).** Build with the flag set, for example
+ *
+ *     KYBER_STUDIO_DEV_MENU=1 npm run package:linux
+ *
+ * and the build has one more top-level menu, **Developer**, between View and
+ * Window: Reload, Force Reload and Toggle Developer Tools. Every other menu is
+ * exactly as above. The flag is read when the app is BUILT, through the
+ * `define` in `electron.vite.config.ts`, and only the value `1` turns it on.
+ * Nothing on a user's machine can switch a release into a developer build,
+ * and an unflagged build does not contain the Developer menu at all: the
+ * bundler drops it, because it is guarded by the constant itself. No release
+ * or preview workflow sets the flag, and a test fails if one does.
+ *
+ * One limit: in a flagged PACKAGED build, Developer → Reload works from the
+ * menu but Ctrl+R and Ctrl+Shift+R do not, because the toolkit handler
+ * swallows them in every packaged build. The toolkit does not handle
+ * Ctrl+Shift+I, so that shortcut is left to the Toggle Developer Tools item.
  */
+
+/**
+ * Replaced by `true` or `false` at build time (`electron.vite.config.ts`).
+ * Anywhere it is not replaced, such as a test importing this file directly,
+ * it does not exist, and the `typeof` below reads that as off.
+ */
+declare const __KYBER_STUDIO_DEV_MENU__: boolean | undefined;
 
 /** Edit, the same on every platform. */
 const EDIT_MENU: MenuItemConstructorOptions = {
@@ -66,6 +92,21 @@ const VIEW_MENU: MenuItemConstructorOptions = {
     { role: "togglefullscreen" },
   ],
 };
+
+/**
+ * Reload, Force Reload and Toggle Developer Tools, in a developer build only.
+ *
+ * Guarded by the build-time constant itself, not by an argument, so that an
+ * unflagged build does not contain these roles at all. A plain label, as View
+ * is, never a role.
+ */
+const DEVELOPER_MENU: MenuItemConstructorOptions | null =
+  typeof __KYBER_STUDIO_DEV_MENU__ === "boolean" && __KYBER_STUDIO_DEV_MENU__
+    ? {
+        label: "Developer",
+        submenu: [{ role: "reload" }, { role: "forceReload" }, { type: "separator" }, { role: "toggleDevTools" }],
+      }
+    : null;
 
 const WINDOW_MENU: MenuItemConstructorOptions = {
   role: "windowMenu",
@@ -97,7 +138,7 @@ export function appMenuTemplate(platform: NodeJS.Platform): MenuItemConstructorO
           ],
         }
       : { role: "fileMenu", submenu: [{ role: "quit" }] };
-  return [first, EDIT_MENU, VIEW_MENU, WINDOW_MENU];
+  return [first, EDIT_MENU, VIEW_MENU, ...(DEVELOPER_MENU ? [DEVELOPER_MENU] : []), WINDOW_MENU];
 }
 
 /**

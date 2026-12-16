@@ -120,3 +120,55 @@ test("src/main/index.ts installs the menu before it opens the first window", () 
   assert.notEqual(firstWindow, -1, "index.ts no longer calls createWindow() once the app is ready");
   assert.ok(install < firstWindow, "installAppMenu() must run before the first createWindow(), or that window opens with Electron's default menu");
 });
+
+// KYB-718: a developer build has one more menu, Developer, and nothing else
+// changes. The build replaces `__KYBER_STUDIO_DEV_MENU__` with a literal; here
+// it is a global set before a second, separate import of the same file (the
+// query string makes it a new module instance), and removed straight after so
+// nothing else in this file sees it.
+async function importWithFlag(value, tag) {
+  globalThis.__KYBER_STUDIO_DEV_MENU__ = value;
+  try {
+    return await import(`../src/main/appMenu.ts?${tag}`);
+  } finally {
+    delete globalThis.__KYBER_STUDIO_DEV_MENU__;
+  }
+}
+
+const flagged = await importWithFlag(true, "dev-menu-on");
+const flagFalse = await importWithFlag(false, "dev-menu-false");
+const flagString = await importWithFlag("1", "dev-menu-string");
+
+const DEVELOPER_ROLES = ["reload", "forcereload", "toggledevtools"];
+
+for (const platform of PLATFORMS) {
+  test(`KYB-718 AC2 (${platform}): a developer build adds Developer before Window, and nothing else changes`, () => {
+    const off = appMenuTemplate(platform);
+    const on = flagged.appMenuTemplate(platform);
+
+    const at = on.findIndex((item) => item.label === "Developer");
+    assert.equal(at, off.length - 1, "Developer is not the menu just before Window");
+    assert.equal(on.at(-1).role, "windowMenu", "Window is no longer the last menu");
+    assert.equal(on[at].role, undefined, "Developer must be a plain label, never a role that expands");
+    assert.deepEqual(rolesIn(on[at].submenu), DEVELOPER_ROLES);
+
+    const rest = on.filter((_, index) => index !== at);
+    assert.deepEqual(rest, off, "a menu other than Developer differs from the release build");
+    const elsewhere = rolesIn(rest).filter((role) => DEVELOPER_ROLES.includes(role) || role === "viewmenu");
+    assert.deepEqual(elsewhere, [], "a developer role outside the Developer menu");
+  });
+
+  test(`KYB-718 AC1 (${platform}): only the boolean true turns the Developer menu on`, () => {
+    assert.deepEqual(flagFalse.appMenuTemplate(platform), appMenuTemplate(platform));
+    assert.deepEqual(flagString.appMenuTemplate(platform), appMenuTemplate(platform));
+  });
+}
+
+test("KYB-718: installAppMenu sets the developer template in a developer build", () => {
+  calls.length = 0;
+  flagged.installAppMenu("linux");
+  assert.deepEqual(calls, [
+    ["buildFromTemplate", flagged.appMenuTemplate("linux")],
+    ["setApplicationMenu", built],
+  ]);
+});
