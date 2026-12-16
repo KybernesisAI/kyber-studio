@@ -24,8 +24,12 @@ import type { BrowserWindow, MenuItemConstructorOptions } from "electron";
  * - **Edit:** Undo, Redo, Cut, Copy, Paste, Select All. On macOS these are
  *   menu-driven, so without them text editing stops working in the composer.
  * - **View:** Actual Size, Zoom In, Zoom Out and Toggle Full Screen only.
- *   Keyboard zoom is still governed by the toolkit handler described below,
- *   exactly as before this menu existed.
+ *   Their keys work through these items' own accelerators: Ctrl+0, Ctrl+-
+ *   and Ctrl+Shift+= (Ctrl++), with Cmd on macOS. That needs `zoom: true` on
+ *   the toolkit handler in `index.ts`, which otherwise cancels Ctrl+- and
+ *   Ctrl+Shift+= before the menu sees them (KYB-719). Ctrl+= without Shift
+ *   does not zoom in: Zoom In's accelerator is Ctrl+Plus, which on Linux
+ *   needs Shift.
  * - **Window:** Minimize, Close.
  * - **No Help menu.** Electron's is empty in a packaged build.
  *
@@ -64,9 +68,10 @@ import type { BrowserWindow, MenuItemConstructorOptions } from "electron";
  * (Cmd on macOS) in every packaged build, and that wins over the menu's own
  * accelerators. So a developer build also gets `installDeveloperShortcuts`
  * below, which `index.ts` adds to every window: it takes those two keys
- * itself and reloads. The toolkit call is left as it is, so everything else
- * it does, such as blocking the zoom keys, matches a release. The toolkit
- * does not handle Ctrl+Shift+I, so that shortcut needs nothing extra.
+ * itself and reloads. The toolkit call is the same in every build, so
+ * everything else it does, including passing the zoom keys through to the
+ * View menu, matches a release. The toolkit does not handle Ctrl+Shift+I, so
+ * that shortcut needs nothing extra.
  */
 
 /**
