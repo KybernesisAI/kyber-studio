@@ -120,3 +120,158 @@ test("src/main/index.ts installs the menu before it opens the first window", () 
   assert.notEqual(firstWindow, -1, "index.ts no longer calls createWindow() once the app is ready");
   assert.ok(install < firstWindow, "installAppMenu() must run before the first createWindow(), or that window opens with Electron's default menu");
 });
+
+// KYB-718: a developer build has one more menu, Developer, and nothing else
+// changes. The build replaces `__KYBER_STUDIO_DEV_MENU__` with a literal; here
+// it is a global set before a second, separate import of the same file (the
+// query string makes it a new module instance), and removed straight after so
+// nothing else in this file sees it.
+async function importWithFlag(value, tag) {
+  globalThis.__KYBER_STUDIO_DEV_MENU__ = value;
+  try {
+    return await import(`../src/main/appMenu.ts?${tag}`);
+  } finally {
+    delete globalThis.__KYBER_STUDIO_DEV_MENU__;
+  }
+}
+
+const flagged = await importWithFlag(true, "dev-menu-on");
+const flagFalse = await importWithFlag(false, "dev-menu-false");
+const flagString = await importWithFlag("1", "dev-menu-string");
+
+const DEVELOPER_ROLES = ["reload", "forcereload", "toggledevtools"];
+
+for (const platform of PLATFORMS) {
+  test(`KYB-718 AC2 (${platform}): a developer build adds Developer before Window, and nothing else changes`, () => {
+    const off = appMenuTemplate(platform);
+    const on = flagged.appMenuTemplate(platform);
+
+    const at = on.findIndex((item) => item.label === "Developer");
+    assert.equal(at, off.length - 1, "Developer is not the menu just before Window");
+    assert.equal(on.at(-1).role, "windowMenu", "Window is no longer the last menu");
+    assert.equal(on[at].role, undefined, "Developer must be a plain label, never a role that expands");
+    assert.deepEqual(rolesIn(on[at].submenu), DEVELOPER_ROLES);
+
+    const rest = on.filter((_, index) => index !== at);
+    assert.deepEqual(rest, off, "a menu other than Developer differs from the release build");
+    const elsewhere = rolesIn(rest).filter((role) => DEVELOPER_ROLES.includes(role) || role === "viewmenu");
+    assert.deepEqual(elsewhere, [], "a developer role outside the Developer menu");
+  });
+
+  test(`KYB-718 AC1 (${platform}): only the boolean true turns the Developer menu on`, () => {
+    assert.deepEqual(flagFalse.appMenuTemplate(platform), appMenuTemplate(platform));
+    assert.deepEqual(flagString.appMenuTemplate(platform), appMenuTemplate(platform));
+  });
+}
+
+test("KYB-718: installAppMenu sets the developer template in a developer build", () => {
+  calls.length = 0;
+  flagged.installAppMenu("linux");
+  assert.deepEqual(calls, [
+    ["buildFromTemplate", flagged.appMenuTemplate("linux")],
+    ["setApplicationMenu", built],
+  ]);
+});
+
+// KYB-718: in a developer build Ctrl+R and Ctrl+Shift+R must work, which the
+// toolkit's handler prevents in a packaged build. installDeveloperShortcuts
+// adds a listener that takes those keys and reloads; it exists only in a
+// developer build. Driven here with a stand-in window that records what the
+// listener does.
+function standInWindow() {
+  const listeners = [];
+  const did = [];
+  const window = {
+    webContents: {
+      on: (name, listener) => listeners.push([name, listener]),
+      reload: () => did.push("reload"),
+      reloadIgnoringCache: () => did.push("reloadIgnoringCache"),
+    },
+  };
+  /** Send one input through every before-input-event listener; true when one cancelled it. */
+  function press(input) {
+    let cancelled = false;
+    const event = { preventDefault: () => (cancelled = true) };
+    const full = { type: "keyDown", code: "KeyR", key: "r", control: false, meta: false, shift: false, alt: false, isAutoRepeat: false, ...input };
+    for (const [name, listener] of listeners) if (name === "before-input-event") listener(event, full);
+    return cancelled;
+  }
+  return { window, listeners, did, press };
+}
+
+test("KYB-718 AC8: only a developer build has the reload-key listener", async () => {
+  const unflagged = await import("../src/main/appMenu.ts");
+  assert.equal(unflagged.installDeveloperShortcuts, null, "the listener exists with the constant undefined");
+  assert.equal(flagFalse.installDeveloperShortcuts, null, "the listener exists with the flag false");
+  assert.equal(flagString.installDeveloperShortcuts, null, 'the listener exists with the flag "1" rather than true');
+  assert.equal(typeof flagged.installDeveloperShortcuts, "function");
+
+  const w = standInWindow();
+  flagged.installDeveloperShortcuts(w.window);
+  assert.deepEqual(w.listeners.map(([name]) => name), ["before-input-event"]);
+});
+
+const RELOAD_KEYS = [
+  ["Ctrl+R", { control: true }, "reload"],
+  ["Cmd+R", { meta: true }, "reload"],
+  ["Ctrl+Shift+R", { control: true, shift: true, key: "R" }, "reloadIgnoringCache"],
+  ["Cmd+Shift+R", { meta: true, shift: true, key: "R" }, "reloadIgnoringCache"],
+];
+
+for (const [name, input, expected] of RELOAD_KEYS) {
+  test(`KYB-718 AC8: in a developer build ${name} cancels the key and calls ${expected}() once`, () => {
+    const w = standInWindow();
+    flagged.installDeveloperShortcuts(w.window);
+    assert.equal(w.press(input), true, `${name} was not cancelled, so the menu accelerator could reload a second time`);
+    assert.deepEqual(w.did, [expected]);
+  });
+}
+
+const NOT_RELOAD_KEYS = [
+  ["the key-up of Ctrl+R", { type: "keyUp", control: true }],
+  ["Ctrl+Alt+R", { control: true, alt: true }],
+  ["plain R", {}],
+  ["Shift+R", { shift: true, key: "R" }],
+  ["Ctrl+T", { control: true, code: "KeyT", key: "t" }],
+  ["Ctrl+Shift+I", { control: true, shift: true, code: "KeyI", key: "I" }],
+  ["F5", { code: "F5", key: "F5" }],
+];
+
+// A held key: cancelled, so the menu's own Reload accelerator cannot fire on
+// each repeat (from source the toolkit does not cancel it), but no reload.
+for (const [name, input] of [
+  ["an auto-repeat of Ctrl+R", { control: true, isAutoRepeat: true }],
+  ["an auto-repeat of Ctrl+Shift+R", { control: true, shift: true, key: "R", isAutoRepeat: true }],
+]) {
+  test(`KYB-718 AC8: in a developer build ${name} is cancelled and does not reload`, () => {
+    const w = standInWindow();
+    flagged.installDeveloperShortcuts(w.window);
+    assert.equal(w.press(input), true, `${name} was not cancelled, so the menu accelerator reloads on every repeat`);
+    assert.deepEqual(w.did, [], `${name} reloaded`);
+  });
+}
+
+for (const [name, input] of NOT_RELOAD_KEYS) {
+  test(`KYB-718 AC8: in a developer build ${name} neither reloads nor is cancelled`, () => {
+    const w = standInWindow();
+    flagged.installDeveloperShortcuts(w.window);
+    assert.equal(w.press(input), false, `${name} was cancelled`);
+    assert.deepEqual(w.did, [], `${name} reloaded`);
+  });
+}
+
+test("KYB-718 AC8: src/main/index.ts adds the reload-key listener to every window it creates", () => {
+  const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+  const code = withoutComments(readFileSync(join(root, "src/main/index.ts"), "utf8"));
+
+  assert.match(code, /import\s*\{[^}]*\binstallDeveloperShortcuts\b[^}]*\}\s*from\s*"\.\/appMenu"/, "index.ts does not import installDeveloperShortcuts");
+  const start = code.indexOf('app.on("browser-window-created"');
+  assert.notEqual(start, -1, "index.ts no longer handles browser-window-created");
+  const handler = code.slice(start, code.indexOf("});", start));
+  assert.match(handler, /optimizer\.watchWindowShortcuts\(window\)/, "the toolkit handler is no longer installed on each window");
+  assert.match(
+    handler,
+    /if\s*\(\s*installDeveloperShortcuts\s*\)\s*installDeveloperShortcuts\(window\)/,
+    "browser-window-created does not add installDeveloperShortcuts to the window, so a developer build's Ctrl+R stays swallowed",
+  );
+});

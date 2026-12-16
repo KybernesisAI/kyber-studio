@@ -5,6 +5,10 @@ import { defineConfig, externalizeDepsPlugin } from "electron-vite";
 export default defineConfig({
   main: {
     plugins: [externalizeDepsPlugin()],
+    // KYB-718: a developer build, with Studio's Developer menu, only when the
+    // build is run with KYBER_STUDIO_DEV_MENU=1. Read here, at build time, so
+    // no release can be switched into one on a user's machine.
+    define: { __KYBER_STUDIO_DEV_MENU__: JSON.stringify(process.env.KYBER_STUDIO_DEV_MENU === "1") },
     resolve: { alias: { "@shared": resolve("src/shared") } },
     build: { rollupOptions: { input: { index: resolve("src/main/index.ts") } } },
   },

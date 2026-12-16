@@ -4,7 +4,7 @@ import { registerUpdater } from "./updater";
 import { join } from "node:path";
 import { BrowserWindow, app, safeStorage, shell } from "electron";
 import { electronApp, is, optimizer, platform } from "@electron-toolkit/utils";
-import { installAppMenu } from "./appMenu";
+import { installAppMenu, installDeveloperShortcuts } from "./appMenu";
 import { registerIpc } from "./ipc";
 import { leaveLocalExec, setLocalExecWindow, startLocalExec, stopLocalExec } from "./localExec";
 import { createCredentialStorageReporter } from "./credentialStorage";
@@ -305,7 +305,13 @@ if (!gotTheLock) {
     // go on macOS — so it takes a getter rather than an instance.
     registerUpdater(() => mainWindow);
     startLocalExec();
-    app.on("browser-window-created", (_, window) => optimizer.watchWindowShortcuts(window));
+    app.on("browser-window-created", (_, window) => {
+      optimizer.watchWindowShortcuts(window);
+      // A developer build only (KYB-718): Ctrl+R and Ctrl+Shift+R reload, which
+      // the toolkit above otherwise swallows in a packaged build. `null`, and
+      // dropped by the bundler, in every other build.
+      if (installDeveloperShortcuts) installDeveloperShortcuts(window);
+    });
     // Before the first window, so Electron's default menu, with its Reload and
     // Toggle Developer Tools, is never what a window opens with (KYB-585).
     installAppMenu();
