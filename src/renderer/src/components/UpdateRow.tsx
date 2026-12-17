@@ -2,6 +2,11 @@ import { type ReactNode, useEffect, useState } from "react";
 import type { UpdateState } from "@shared/ipc";
 import { Icon } from "./primitives";
 
+/** The failing-check row's label and tooltip, exported for its test. */
+export const CHECK_FAILING_LABEL = "Can't check for updates";
+export const CHECK_FAILING_DETAIL =
+  "Studio's update checks are failing, so it cannot tell whether a newer version is out. Click to try again.";
+
 /**
  * The update control, in the sidebar footer.
  *
@@ -55,6 +60,25 @@ export function UpdateRow(): ReactNode {
         <Icon name="arrowUp" size={15} />
         <span className="foot-row__label">Restart to update</span>
         {state.version ? <span className="foot-row__note">v{state.version}</span> : null}
+      </button>
+    );
+  }
+
+  // A failing check is not a failed update: nothing was downloaded or
+  // installed, Studio just cannot find out whether there is anything to get.
+  // Main only sends this after several scheduled checks in a row have failed,
+  // or at once when a person pressed Retry (KYB-606). Its tooltip is fixed
+  // text, not the raw error, which is in the log.
+  if (state.status === "error" && state.failure === "check") {
+    return (
+      <button
+        className="foot-row"
+        title={CHECK_FAILING_DETAIL}
+        onClick={() => void window.studio?.updaterCheck()}
+      >
+        <Icon name="alert" size={15} />
+        <span className="foot-row__label">{CHECK_FAILING_LABEL}</span>
+        <span className="foot-row__note">Retry</span>
       </button>
     );
   }

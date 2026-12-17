@@ -6,7 +6,9 @@ import { app, ipcMain, type BrowserWindow } from "electron";
 // Studio does not hit this only because its main process is CommonJS.
 import electronUpdater from "electron-updater";
 import { existsSync } from "node:fs";
+import { join } from "node:path";
 import { installDebUpdate, notInstalledMessage, systemRun } from "./debInstall";
+import { CHECK_FAILURES_FILE, checkSucceeded, scheduledCheckFailed } from "./updateFailures";
 
 const { autoUpdater, DebUpdater } = electronUpdater;
 
@@ -29,14 +31,63 @@ import type { UpdateState } from "@shared/ipc";
 const state: UpdateState = { status: "idle", version: null };
 let getWindow: (() => BrowserWindow | null) | null = null;
 
+/**
+ * KYB-606: which failures reach the row (rules in `updateFailures.ts`).
+ *
+ * electron-updater 6.8.9 emits `error` for a failed check and a failed
+ * download and then rejects the call (`AppUpdater.checkForUpdates` and
+ * `AppUpdater.downloadUpdate`).
+ * The event does not say which call it belongs to, and a 6-hourly check can
+ * fire in the middle of a long download, so each check and download decides
+ * its own failure from its own rejection, which cannot be confused with
+ * another call's. While any of them is in flight the `error` event leaves the
+ * state alone. An install reports failure only through the event. On Linux
+ * (`BaseUpdater.install`, the `.deb` and AppImage install steps) it does so
+ * before `quitAndInstall` returns, so `installing` is enough to claim it. Two
+ * exceptions arrive later and are handled as before KYB-606 (logged, `idle`):
+ * macOS, whose Squirrel updater reports asynchronously (the native updater's
+ * `error` listener in the `MacUpdater` constructor), and Windows elevate/spawn
+ * failures from a `.catch` in `NsisUpdater.doInstall`, by which time the app
+ * is quitting.
+ */
+let pending = 0;
+let installing = false;
+let failuresPath = "";
+
+async function tracked<T>(work: () => Promise<T>): Promise<T> {
+  pending += 1;
+  try {
+    return await work();
+  } finally {
+    pending -= 1;
+  }
+}
+
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+/** A scheduled check failed. Below the threshold nothing changes on screen, except that "checking" ends. */
+function onScheduledCheckFailed(error: unknown): void {
+  if (scheduledCheckFailed(failuresPath)) {
+    push({ status: "error", failure: "check", error: messageOf(error) });
+  } else if (state.status === "checking") {
+    push({ status: "idle", error: messageOf(error) });
+  }
+}
+
 function push(next: Partial<UpdateState>): void {
-  Object.assign(state, next);
+  // `failure` belongs to the push that set it. Anything else that pushes,
+  // including KYB-670's "not installed", starts without one, so an old
+  // failing-check message cannot outlive the state it described.
+  Object.assign(state, { failure: undefined }, next);
   const win = getWindow?.();
   if (win && !win.isDestroyed()) win.webContents.send("studio:updater", state);
 }
 
 export function registerUpdater(window: () => BrowserWindow | null): void {
   getWindow = window;
+  failuresPath = join(app.getPath("userData"), CHECK_FAILURES_FILE);
   autoUpdater.autoDownload = false;
   autoUpdater.autoInstallOnAppQuit = true;
 
@@ -49,9 +100,11 @@ export function registerUpdater(window: () => BrowserWindow | null): void {
     // better than a confusing "up to date" during development.
     if (!app.isPackaged) return { ok: false, error: "Updates only run in packaged builds." };
     try {
-      await autoUpdater.checkForUpdates();
+      await tracked(() => autoUpdater.checkForUpdates());
       return { ok: true };
     } catch (error) {
+      // A person pressed Retry and is waiting: said on the first failure.
+      push({ status: "error", failure: "check", error: messageOf(error) });
       return { ok: false, error: String(error) };
     }
   });
@@ -60,24 +113,35 @@ export function registerUpdater(window: () => BrowserWindow | null): void {
     if (state.status !== "available") return { ok: false, error: "No update available." };
     try {
       push({ status: "downloading", percent: 0 });
-      await autoUpdater.downloadUpdate();
+      await tracked(() => autoUpdater.downloadUpdate());
       return { ok: true };
     } catch (error) {
-      push({ status: "error", error: String(error) });
+      push({ status: "error", failure: "download", error: String(error) });
       return { ok: false, error: String(error) };
     }
   });
 
   ipcMain.handle("studio:updaterInstall", () => {
     // Show progress, and relaunch afterwards: a silent quit reads as a crash.
-    autoUpdater.quitAndInstall(false, true);
+    // On Linux, electron-updater installs (and reports a failure) before
+    // `quitAndInstall` returns; see `installing` above for the exceptions.
+    installing = true;
+    try {
+      autoUpdater.quitAndInstall(false, true);
+    } finally {
+      installing = false;
+    }
   });
 
   autoUpdater.on("checking-for-update", () => push({ status: "checking" }));
-  autoUpdater.on("update-available", (info) => push({ status: "available", version: info.version }));
-  autoUpdater.on("update-not-available", () =>
-    push({ status: "idle", version: null, percent: undefined }),
-  );
+  autoUpdater.on("update-available", (info) => {
+    checkSucceeded(failuresPath);
+    push({ status: "available", version: info.version });
+  });
+  autoUpdater.on("update-not-available", () => {
+    checkSucceeded(failuresPath);
+    push({ status: "idle", version: null, percent: undefined });
+  });
   autoUpdater.on("download-progress", (p) =>
     push({ status: "downloading", percent: Math.round(p.percent) }),
   );
@@ -85,19 +149,25 @@ export function registerUpdater(window: () => BrowserWindow | null): void {
     push({ status: "downloaded", version: info.version }),
   );
   autoUpdater.on("error", (error) => {
-    // Being offline, or a repo with no releases yet, is routine and must not
-    // become a banner. Logged, not surfaced.
     console.warn("[updater]", error.message);
+    if (installing) {
+      push({ status: "error", failure: "install", error: error.message });
+      return;
+    }
+    // A check or download Studio started reports its own failure when it
+    // rejects (see `tracked` above).
+    if (pending > 0) return;
+    // Nothing Studio asked for, such as electron-updater's install on quit:
+    // logged, not surfaced, as before KYB-606.
     push({ status: "idle", error: error.message });
   });
 
   if (app.isPackaged) {
+    const scheduledCheck = (): void =>
+      void tracked(() => autoUpdater.checkForUpdates()).catch(onScheduledCheckFailed);
     // Not at launch: the first seconds belong to the window opening.
-    setTimeout(() => void autoUpdater.checkForUpdates().catch(() => undefined), 8_000);
-    setInterval(
-      () => void autoUpdater.checkForUpdates().catch(() => undefined),
-      6 * 60 * 60 * 1000,
-    );
+    setTimeout(scheduledCheck, 8_000);
+    setInterval(scheduledCheck, 6 * 60 * 60 * 1000);
   }
 }
 
@@ -127,11 +197,11 @@ interface DebInternals {
  *
  * - **Not installed means not installed.** Returning `false` makes
  *   `quitAndInstall` stay open instead of quitting, and the row says the update
- *   was not installed. No `error` event is dispatched: the `error` handler below
- *   turns every error into `idle`, which hides the row (KYB-606), and that
- *   would overwrite the message.
+ *   was not installed. No `error` event is dispatched: the push below carries
+ *   the reason, and an `error` would replace it with the raw message.
  * - **A failed install stops install-on-quit for the rest of the session.**
- *   electron-updater re-arms it after a failed install (`BaseUpdater.js:25`), so
+ *   electron-updater re-arms it after a failed install (6.8.9,
+ *   `BaseUpdater.quitAndInstall` resets `quitAndInstallCalled`), so
  *   quitting after a cancel asked again, twice, with no window on screen. The
  *   quit handler checks `autoInstallOnAppQuit` at quit time, so clearing it is
  *   enough. The row's **Retry** checks again, and the next **Restart to
