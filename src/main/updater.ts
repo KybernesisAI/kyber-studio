@@ -8,12 +8,7 @@ import electronUpdater from "electron-updater";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { installDebUpdate, notInstalledMessage, systemRun } from "./debInstall";
-import {
-  CHECK_FAILURES_FILE,
-  checkSucceeded,
-  failureToShow,
-  type UpdaterAction,
-} from "./updateFailures";
+import { CHECK_FAILURES_FILE, checkSucceeded, scheduledCheckFailed } from "./updateFailures";
 
 const { autoUpdater, DebUpdater } = electronUpdater;
 
@@ -37,21 +32,40 @@ const state: UpdateState = { status: "idle", version: null };
 let getWindow: (() => BrowserWindow | null) | null = null;
 
 /**
- * What Studio has asked the updater to do right now, so the `error` handler
- * can tell a scheduled check from something a person pressed (KYB-606, see
- * `updateFailures.ts`). electron-updater emits `error` before the call it
- * belongs to rejects, so the action is still set when the handler runs.
+ * KYB-606: which failures reach the row (rules in `updateFailures.ts`).
+ *
+ * electron-updater 6.8.9 emits `error` for a failed check and a failed
+ * download and then rejects the call (`AppUpdater.js:269-273`, `:450-470`).
+ * The event does not say which call it belongs to, and a 6-hourly check can
+ * fire in the middle of a long download, so each check and download decides
+ * its own failure from its own rejection, which cannot be confused with
+ * another call's. While any of them is in flight the `error` event leaves the
+ * state alone. An install reports failure only through the event, and does
+ * so before `quitAndInstall` returns, so `installing` is enough to claim it.
  */
-let action: UpdaterAction | null = null;
+let pending = 0;
+let installing = false;
 let failuresPath = "";
 
-async function during<T>(next: UpdaterAction, work: () => Promise<T>): Promise<T> {
-  const previous = action;
-  action = next;
+async function tracked<T>(work: () => Promise<T>): Promise<T> {
+  pending += 1;
   try {
     return await work();
   } finally {
-    action = previous;
+    pending -= 1;
+  }
+}
+
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+/** A scheduled check failed. Below the threshold nothing changes on screen, except that "checking" ends. */
+function onScheduledCheckFailed(error: unknown): void {
+  if (scheduledCheckFailed(failuresPath)) {
+    push({ status: "error", failure: "check", error: messageOf(error) });
+  } else if (state.status === "checking") {
+    push({ status: "idle", error: messageOf(error) });
   }
 }
 
@@ -79,9 +93,11 @@ export function registerUpdater(window: () => BrowserWindow | null): void {
     // better than a confusing "up to date" during development.
     if (!app.isPackaged) return { ok: false, error: "Updates only run in packaged builds." };
     try {
-      await during("manual-check", () => autoUpdater.checkForUpdates());
+      await tracked(() => autoUpdater.checkForUpdates());
       return { ok: true };
     } catch (error) {
+      // A person pressed Retry and is waiting: said on the first failure.
+      push({ status: "error", failure: "check", error: messageOf(error) });
       return { ok: false, error: String(error) };
     }
   });
@@ -90,7 +106,7 @@ export function registerUpdater(window: () => BrowserWindow | null): void {
     if (state.status !== "available") return { ok: false, error: "No update available." };
     try {
       push({ status: "downloading", percent: 0 });
-      await during("download", () => autoUpdater.downloadUpdate());
+      await tracked(() => autoUpdater.downloadUpdate());
       return { ok: true };
     } catch (error) {
       push({ status: "error", failure: "download", error: String(error) });
@@ -102,12 +118,11 @@ export function registerUpdater(window: () => BrowserWindow | null): void {
     // Show progress, and relaunch afterwards: a silent quit reads as a crash.
     // Synchronous: electron-updater installs (and reports a failure) before
     // `quitAndInstall` returns.
-    const previous = action;
-    action = "install";
+    installing = true;
     try {
       autoUpdater.quitAndInstall(false, true);
     } finally {
-      action = previous;
+      installing = false;
     }
   });
 
@@ -127,19 +142,22 @@ export function registerUpdater(window: () => BrowserWindow | null): void {
     push({ status: "downloaded", version: info.version }),
   );
   autoUpdater.on("error", (error) => {
-    // Being offline, or a repo with no releases yet, is routine and must not
-    // become a banner, so a scheduled check stays quiet until it has failed
-    // several times in a row. Anything a person pressed is said at once.
-    // KYB-606; the rules are in `updateFailures.ts`.
     console.warn("[updater]", error.message);
-    const failure = failureToShow(action, failuresPath);
-    if (failure) push({ status: "error", failure, error: error.message });
-    else push({ status: "idle", error: error.message });
+    if (installing) {
+      push({ status: "error", failure: "install", error: error.message });
+      return;
+    }
+    // A check or download Studio started reports its own failure when it
+    // rejects (see `tracked` above).
+    if (pending > 0) return;
+    // Nothing Studio asked for, such as electron-updater's install on quit:
+    // logged, not surfaced, as before KYB-606.
+    push({ status: "idle", error: error.message });
   });
 
   if (app.isPackaged) {
     const scheduledCheck = (): void =>
-      void during("scheduled-check", () => autoUpdater.checkForUpdates()).catch(() => undefined);
+      void tracked(() => autoUpdater.checkForUpdates()).catch(onScheduledCheckFailed);
     // Not at launch: the first seconds belong to the window opening.
     setTimeout(scheduledCheck, 8_000);
     setInterval(scheduledCheck, 6 * 60 * 60 * 1000);

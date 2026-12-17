@@ -9,11 +9,13 @@ import { join } from "node:path";
  * KYB-606: which updater failures reach the row, driven through the real
  * `registerUpdater` with Electron and electron-updater replaced.
  *
- * The fake updater behaves like electron-updater 6.8.9 in the one way that
- * matters here: it emits `error` (after an `await`, as a network call would)
- * and only then rejects the call it belongs to (`out/AppUpdater.js:269-271`
- * for a check, `:453` for a download). So `updater.ts` has to know what it
- * asked for at the moment the event arrives.
+ * The fake updater behaves like electron-updater 6.8.9 where it matters here:
+ * a check or a download emits `error` (after an `await`, as a network call
+ * would) and then rejects (`out/AppUpdater.js:269-273`, `:450-470`); two
+ * overlapping checks share one in-flight promise (`:257-261`); an install
+ * reports failure only through `error`, before `quitAndInstall` returns
+ * (`out/BaseUpdater.js:51`, `:65`). The event never says which call it
+ * belongs to, which is why the overlap tests below exist.
  *
  * A "launch" imports a fresh copy of `updater.ts` (a query string makes it a
  * new module instance) with a fresh fake updater, against the same `userData`
@@ -69,21 +71,28 @@ function fakeUpdater({ deb = false } = {}) {
   updater.checks = [];
   updater.download = "fail";
   updater.install = "error";
-  updater.checkForUpdates = async function () {
+  updater.inFlight = null;
+  updater.checkForUpdates = function () {
+    if (this.inFlight) return this.inFlight;
     this.emit("checking-for-update");
-    await tick();
-    const next = this.checks.shift() ?? "none";
-    if (next === "fail") {
-      const error = new Error("net::ERR_NAME_NOT_RESOLVED");
-      this.emit("error", error);
-      throw error;
-    }
-    if (next === "none") this.emit("update-not-available", {});
-    else this.emit("update-available", { version: next });
-    return {};
+    this.inFlight = (async () => {
+      await (this.checkGate ?? tick());
+      this.inFlight = null;
+      const next = this.checks.shift() ?? "none";
+      if (next === "fail") {
+        const error = new Error("net::ERR_NAME_NOT_RESOLVED");
+        this.emit("error", error);
+        throw error;
+      }
+      if (next === "none") this.emit("update-not-available", {});
+      else this.emit("update-available", { version: next });
+      return {};
+    })();
+    return this.inFlight;
   };
+  /** Set `downloadGate` to a promise to hold a download open until it settles. */
   updater.downloadUpdate = async function () {
-    await tick();
+    await (this.downloadGate ?? tick());
     const error = new Error("Cannot download: 404");
     this.emit("error", error);
     throw error;
@@ -151,8 +160,15 @@ test("a scheduled check that fails stays quiet until the third launch in a row, 
   const { updater, sent } = await launch();
   updater.checks = ["fail"];
   await scheduledCheck();
-  assert.equal(last(sent).status, "error");
-  assert.equal(last(sent).failure, "check");
+  // Straight from checking to the failure row: no idle in between, which
+  // would draw nothing for a moment.
+  assert.deepEqual(
+    sent.map((s) => [s.status, s.failure]),
+    [
+      ["checking", undefined],
+      ["error", "check"],
+    ],
+  );
   assert.equal(storedCount(), 3);
 });
 
@@ -223,11 +239,68 @@ test("a failed download goes straight from downloading to a failure row, with no
   const result = await handlers.get("studio:updaterDownload")();
   assert.equal(result.ok, false);
   assert.deepEqual(
-    sent.map((s) => s.status),
-    ["downloading", "error", "error"],
+    sent.map((s) => [s.status, s.failure]),
+    [
+      ["downloading", undefined],
+      ["error", "download"],
+    ],
   );
-  assert.ok(sent.slice(1).every((s) => s.failure === "download"));
   assert.equal(storedCount(), 0);
+});
+
+function deferred() {
+  let resolve;
+  const promise = new Promise((r) => (resolve = r));
+  return { promise, resolve };
+}
+
+test("a scheduled check that fails during a download counts once, and the download's own failure still reads as a download", async () => {
+  fresh();
+  const { updater, sent } = await launch();
+  updater.checks = ["0.9.0", "fail"];
+  await scheduledCheck();
+  const gate = deferred();
+  updater.downloadGate = gate.promise;
+  const download = handlers.get("studio:updaterDownload")();
+  await scheduledCheck(6 * 60 * 60 * 1000 - 8_000);
+  assert.equal(storedCount(), 1, "the check's failure was not counted exactly once");
+  sent.length = 0;
+  gate.resolve();
+  await download;
+  assert.deepEqual(last(sent), { ...last(sent), status: "error", failure: "download" });
+  assert.equal(storedCount(), 1, "the download's failure was counted as a check");
+});
+
+test("Retry joining a scheduled check that then fails ends on the failure row", async () => {
+  fresh();
+  const { updater, sent } = await launch();
+  updater.checks = ["fail"];
+  const gate = deferred();
+  updater.checkGate = gate.promise;
+  mock.timers.tick(8_000);
+  const retry = handlers.get("studio:updaterCheck")();
+  gate.resolve();
+  await retry;
+  for (let i = 0; i < 5; i += 1) await tick();
+  assert.equal(last(sent).status, "error");
+  assert.equal(last(sent).failure, "check");
+  assert.equal(storedCount(), 1);
+});
+
+test("a scheduled check joining a Retry that then fails does not hide the failure row", async () => {
+  fresh();
+  const { updater, sent } = await launch();
+  updater.checks = ["fail"];
+  const gate = deferred();
+  updater.checkGate = gate.promise;
+  const retry = handlers.get("studio:updaterCheck")();
+  mock.timers.tick(8_000);
+  gate.resolve();
+  await retry;
+  for (let i = 0; i < 5; i += 1) await tick();
+  assert.equal(last(sent).status, "error");
+  assert.equal(last(sent).failure, "check");
+  assert.equal(storedCount(), 1);
 });
 
 test("an install error reported through the error event is said at once", async () => {

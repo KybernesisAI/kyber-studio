@@ -2,6 +2,11 @@ import { type ReactNode, useEffect, useState } from "react";
 import type { UpdateState } from "@shared/ipc";
 import { Icon } from "./primitives";
 
+/** The failing-check row's label and tooltip, exported for its test. */
+export const CHECK_FAILING_LABEL = "Can't check for updates";
+export const CHECK_FAILING_DETAIL =
+  "Studio could not reach its update server, so it cannot tell whether a newer version is out. Click to try again.";
+
 /**
  * The update control, in the sidebar footer.
  *
@@ -14,11 +19,6 @@ import { Icon } from "./primitives";
  * can happen while someone works; the restart takes their conversation with it,
  * so that moment is theirs to choose.
  */
-/** The failing-check row's label and tooltip, exported for its test. */
-export const CHECK_FAILING_LABEL = "Can't check for updates";
-export const CHECK_FAILING_DETAIL =
-  "Studio could not reach its update server, so it cannot tell whether a newer version is out. Click to try again.";
-
 export function UpdateRow(): ReactNode {
   const [state, setState] = useState<UpdateState>({ status: "idle", version: null });
 

@@ -25,6 +25,8 @@
  *   on quit, is handled as before (logged, not shown) and does not touch the
  *   count either, so it cannot make a working feed look broken.
  *
+ * `updater.ts` applies these. This file holds the count and the threshold.
+ *
  * The count is kept on disk. Studio checks 8 seconds after launch and every 6
  * hours after that, so a session shorter than 6 hours runs one check, and a
  * count held in memory would never reach the threshold for someone who quits
@@ -41,12 +43,6 @@ export const CHECK_FAILURES_BEFORE_SHOWING = 3;
 
 /** The file, under `userData`, that holds the count. */
 export const CHECK_FAILURES_FILE = "update-check-failures.json";
-
-/** What the updater was doing when it reported an error; `null` when Studio had not asked it for anything. */
-export type UpdaterAction = "scheduled-check" | "manual-check" | "download" | "install";
-
-/** Which thing failed, as the row tells it. */
-export type UpdateFailure = "check" | "download" | "install";
 
 /** The count held at `path`. A missing, unreadable or malformed file counts as 0. */
 export function readCheckFailures(path: string): number {
@@ -73,24 +69,9 @@ export function checkSucceeded(path: string): void {
   if (readCheckFailures(path) !== 0) writeCheckFailures(path, 0);
 }
 
-/**
- * An `error` arrived while `action` was in flight. Returns the failure to show,
- * or `null` to stay quiet, and updates the stored count for a scheduled check.
- */
-export function failureToShow(action: UpdaterAction | null, path: string): UpdateFailure | null {
-  switch (action) {
-    case "scheduled-check": {
-      const consecutive = readCheckFailures(path) + 1;
-      writeCheckFailures(path, consecutive);
-      return consecutive >= CHECK_FAILURES_BEFORE_SHOWING ? "check" : null;
-    }
-    case "manual-check":
-      return "check";
-    case "download":
-      return "download";
-    case "install":
-      return "install";
-    default:
-      return null;
-  }
+/** A scheduled check failed: add one to the count, and say whether the row should now show it. */
+export function scheduledCheckFailed(path: string): boolean {
+  const consecutive = readCheckFailures(path) + 1;
+  writeCheckFailures(path, consecutive);
+  return consecutive >= CHECK_FAILURES_BEFORE_SHOWING;
 }
