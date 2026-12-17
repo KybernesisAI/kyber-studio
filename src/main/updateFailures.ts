@@ -58,7 +58,9 @@ export function readCheckFailures(path: string): number {
 /** Store the count. A failed write is not reported: the count only decides when to speak, and losing it means staying quiet a little longer. */
 export function writeCheckFailures(path: string, consecutive: number): void {
   try {
-    writeAtomic(path, `${JSON.stringify({ consecutive })}\n`);
+    // With a mode, like every other caller: `atomicWrite.ts` keeps the
+    // no-mode path only for compatibility, and it follows a planted symlink.
+    writeAtomic(path, `${JSON.stringify({ consecutive })}\n`, { mode: 0o600 });
   } catch {
     /* advisory; see above */
   }

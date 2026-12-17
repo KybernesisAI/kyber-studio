@@ -40,8 +40,13 @@ let getWindow: (() => BrowserWindow | null) | null = null;
  * fire in the middle of a long download, so each check and download decides
  * its own failure from its own rejection, which cannot be confused with
  * another call's. While any of them is in flight the `error` event leaves the
- * state alone. An install reports failure only through the event, and does
- * so before `quitAndInstall` returns, so `installing` is enough to claim it.
+ * state alone. An install reports failure only through the event. On Linux
+ * (`BaseUpdater.install`, the `.deb` and AppImage install steps) it does so
+ * before `quitAndInstall` returns, so `installing` is enough to claim it. Two
+ * exceptions arrive later and are handled as before KYB-606 (logged, `idle`):
+ * macOS, whose Squirrel updater reports asynchronously (`MacUpdater.js:18-20`),
+ * and Windows elevate/spawn failures from a `.catch` (`NsisUpdater.js:124`,
+ * `:142`), by which time the app is quitting.
  */
 let pending = 0;
 let installing = false;
@@ -116,8 +121,8 @@ export function registerUpdater(window: () => BrowserWindow | null): void {
 
   ipcMain.handle("studio:updaterInstall", () => {
     // Show progress, and relaunch afterwards: a silent quit reads as a crash.
-    // Synchronous: electron-updater installs (and reports a failure) before
-    // `quitAndInstall` returns.
+    // On Linux, electron-updater installs (and reports a failure) before
+    // `quitAndInstall` returns; see `installing` above for the exceptions.
     installing = true;
     try {
       autoUpdater.quitAndInstall(false, true);

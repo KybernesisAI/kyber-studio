@@ -5,7 +5,7 @@ import { Icon } from "./primitives";
 /** The failing-check row's label and tooltip, exported for its test. */
 export const CHECK_FAILING_LABEL = "Can't check for updates";
 export const CHECK_FAILING_DETAIL =
-  "Studio could not reach its update server, so it cannot tell whether a newer version is out. Click to try again.";
+  "Studio's update checks are failing, so it cannot tell whether a newer version is out. Click to try again.";
 
 /**
  * The update control, in the sidebar footer.
