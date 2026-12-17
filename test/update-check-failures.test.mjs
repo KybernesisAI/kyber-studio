@@ -11,10 +11,12 @@ import { join } from "node:path";
  *
  * The fake updater behaves like electron-updater 6.8.9 where it matters here:
  * a check or a download emits `error` (after an `await`, as a network call
- * would) and then rejects (`out/AppUpdater.js:269-273`, `:450-470`); two
- * overlapping checks share one in-flight promise (`:257-261`); an install
- * reports failure only through `error`, before `quitAndInstall` returns
- * (`out/BaseUpdater.js:51`, `:65`). The event never says which call it
+ * would) and then rejects (`AppUpdater.checkForUpdates` and
+ * `AppUpdater.downloadUpdate`); two overlapping checks share one in-flight
+ * promise (`checkForUpdatesPromise` in `AppUpdater.checkForUpdates`); an
+ * install reports failure only through `error`, before `quitAndInstall`
+ * returns (`BaseUpdater.install`, when there is no downloaded file and when
+ * `doInstall` throws). The event never says which call it
  * belongs to, which is why the overlap tests below exist.
  *
  * A "launch" imports a fresh copy of `updater.ts` (a query string makes it a
@@ -103,7 +105,7 @@ function fakeUpdater({ deb = false } = {}) {
       this.doInstall({ isSilent: false, isForceRunAfter: true });
       return;
     }
-    // BaseUpdater.install dispatches `error` when the install fails (6.8.9 `:51`, `:65`).
+    // BaseUpdater.install (6.8.9) dispatches `error` when the install fails.
     this.emit("error", new Error("install failed"));
   };
   if (deb) {

@@ -35,7 +35,8 @@ let getWindow: (() => BrowserWindow | null) | null = null;
  * KYB-606: which failures reach the row (rules in `updateFailures.ts`).
  *
  * electron-updater 6.8.9 emits `error` for a failed check and a failed
- * download and then rejects the call (`AppUpdater.js:269-273`, `:450-470`).
+ * download and then rejects the call (`AppUpdater.checkForUpdates` and
+ * `AppUpdater.downloadUpdate`).
  * The event does not say which call it belongs to, and a 6-hourly check can
  * fire in the middle of a long download, so each check and download decides
  * its own failure from its own rejection, which cannot be confused with
@@ -44,9 +45,10 @@ let getWindow: (() => BrowserWindow | null) | null = null;
  * (`BaseUpdater.install`, the `.deb` and AppImage install steps) it does so
  * before `quitAndInstall` returns, so `installing` is enough to claim it. Two
  * exceptions arrive later and are handled as before KYB-606 (logged, `idle`):
- * macOS, whose Squirrel updater reports asynchronously (`MacUpdater.js:18-20`),
- * and Windows elevate/spawn failures from a `.catch` (`NsisUpdater.js:124`,
- * `:142`), by which time the app is quitting.
+ * macOS, whose Squirrel updater reports asynchronously (the native updater's
+ * `error` listener in the `MacUpdater` constructor), and Windows elevate/spawn
+ * failures from a `.catch` in `NsisUpdater.doInstall`, by which time the app
+ * is quitting.
  */
 let pending = 0;
 let installing = false;
@@ -198,7 +200,8 @@ interface DebInternals {
  *   was not installed. No `error` event is dispatched: the push below carries
  *   the reason, and an `error` would replace it with the raw message.
  * - **A failed install stops install-on-quit for the rest of the session.**
- *   electron-updater re-arms it after a failed install (`BaseUpdater.js:25`), so
+ *   electron-updater re-arms it after a failed install (6.8.9,
+ *   `BaseUpdater.quitAndInstall` resets `quitAndInstallCalled`), so
  *   quitting after a cancel asked again, twice, with no window on screen. The
  *   quit handler checks `autoInstallOnAppQuit` at quit time, so clearing it is
  *   enough. The row's **Retry** checks again, and the next **Restart to
