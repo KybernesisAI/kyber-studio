@@ -25,6 +25,12 @@ export interface UpdateState {
   version: string | null;
   percent?: number;
   error?: string;
+  /**
+   * With `status: "error"`: which thing failed (KYB-606). `check` reads as
+   * "cannot check", not as a failed update. Absent means a failed update,
+   * which is how KYB-670's "not installed" arrives.
+   */
+  failure?: "check" | "download" | "install";
 }
 
 export interface LocalMcpServer {

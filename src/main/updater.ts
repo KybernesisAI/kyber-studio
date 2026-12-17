@@ -6,7 +6,14 @@ import { app, ipcMain, type BrowserWindow } from "electron";
 // Studio does not hit this only because its main process is CommonJS.
 import electronUpdater from "electron-updater";
 import { existsSync } from "node:fs";
+import { join } from "node:path";
 import { installDebUpdate, notInstalledMessage, systemRun } from "./debInstall";
+import {
+  CHECK_FAILURES_FILE,
+  checkSucceeded,
+  failureToShow,
+  type UpdaterAction,
+} from "./updateFailures";
 
 const { autoUpdater, DebUpdater } = electronUpdater;
 
@@ -29,14 +36,37 @@ import type { UpdateState } from "@shared/ipc";
 const state: UpdateState = { status: "idle", version: null };
 let getWindow: (() => BrowserWindow | null) | null = null;
 
+/**
+ * What Studio has asked the updater to do right now, so the `error` handler
+ * can tell a scheduled check from something a person pressed (KYB-606, see
+ * `updateFailures.ts`). electron-updater emits `error` before the call it
+ * belongs to rejects, so the action is still set when the handler runs.
+ */
+let action: UpdaterAction | null = null;
+let failuresPath = "";
+
+async function during<T>(next: UpdaterAction, work: () => Promise<T>): Promise<T> {
+  const previous = action;
+  action = next;
+  try {
+    return await work();
+  } finally {
+    action = previous;
+  }
+}
+
 function push(next: Partial<UpdateState>): void {
-  Object.assign(state, next);
+  // `failure` belongs to the push that set it. Anything else that pushes,
+  // including KYB-670's "not installed", starts without one, so an old
+  // failing-check message cannot outlive the state it described.
+  Object.assign(state, { failure: undefined }, next);
   const win = getWindow?.();
   if (win && !win.isDestroyed()) win.webContents.send("studio:updater", state);
 }
 
 export function registerUpdater(window: () => BrowserWindow | null): void {
   getWindow = window;
+  failuresPath = join(app.getPath("userData"), CHECK_FAILURES_FILE);
   autoUpdater.autoDownload = false;
   autoUpdater.autoInstallOnAppQuit = true;
 
@@ -49,7 +79,7 @@ export function registerUpdater(window: () => BrowserWindow | null): void {
     // better than a confusing "up to date" during development.
     if (!app.isPackaged) return { ok: false, error: "Updates only run in packaged builds." };
     try {
-      await autoUpdater.checkForUpdates();
+      await during("manual-check", () => autoUpdater.checkForUpdates());
       return { ok: true };
     } catch (error) {
       return { ok: false, error: String(error) };
@@ -60,24 +90,36 @@ export function registerUpdater(window: () => BrowserWindow | null): void {
     if (state.status !== "available") return { ok: false, error: "No update available." };
     try {
       push({ status: "downloading", percent: 0 });
-      await autoUpdater.downloadUpdate();
+      await during("download", () => autoUpdater.downloadUpdate());
       return { ok: true };
     } catch (error) {
-      push({ status: "error", error: String(error) });
+      push({ status: "error", failure: "download", error: String(error) });
       return { ok: false, error: String(error) };
     }
   });
 
   ipcMain.handle("studio:updaterInstall", () => {
     // Show progress, and relaunch afterwards: a silent quit reads as a crash.
-    autoUpdater.quitAndInstall(false, true);
+    // Synchronous: electron-updater installs (and reports a failure) before
+    // `quitAndInstall` returns.
+    const previous = action;
+    action = "install";
+    try {
+      autoUpdater.quitAndInstall(false, true);
+    } finally {
+      action = previous;
+    }
   });
 
   autoUpdater.on("checking-for-update", () => push({ status: "checking" }));
-  autoUpdater.on("update-available", (info) => push({ status: "available", version: info.version }));
-  autoUpdater.on("update-not-available", () =>
-    push({ status: "idle", version: null, percent: undefined }),
-  );
+  autoUpdater.on("update-available", (info) => {
+    checkSucceeded(failuresPath);
+    push({ status: "available", version: info.version });
+  });
+  autoUpdater.on("update-not-available", () => {
+    checkSucceeded(failuresPath);
+    push({ status: "idle", version: null, percent: undefined });
+  });
   autoUpdater.on("download-progress", (p) =>
     push({ status: "downloading", percent: Math.round(p.percent) }),
   );
@@ -86,18 +128,21 @@ export function registerUpdater(window: () => BrowserWindow | null): void {
   );
   autoUpdater.on("error", (error) => {
     // Being offline, or a repo with no releases yet, is routine and must not
-    // become a banner. Logged, not surfaced.
+    // become a banner, so a scheduled check stays quiet until it has failed
+    // several times in a row. Anything a person pressed is said at once.
+    // KYB-606; the rules are in `updateFailures.ts`.
     console.warn("[updater]", error.message);
-    push({ status: "idle", error: error.message });
+    const failure = failureToShow(action, failuresPath);
+    if (failure) push({ status: "error", failure, error: error.message });
+    else push({ status: "idle", error: error.message });
   });
 
   if (app.isPackaged) {
+    const scheduledCheck = (): void =>
+      void during("scheduled-check", () => autoUpdater.checkForUpdates()).catch(() => undefined);
     // Not at launch: the first seconds belong to the window opening.
-    setTimeout(() => void autoUpdater.checkForUpdates().catch(() => undefined), 8_000);
-    setInterval(
-      () => void autoUpdater.checkForUpdates().catch(() => undefined),
-      6 * 60 * 60 * 1000,
-    );
+    setTimeout(scheduledCheck, 8_000);
+    setInterval(scheduledCheck, 6 * 60 * 60 * 1000);
   }
 }
 
@@ -127,9 +172,8 @@ interface DebInternals {
  *
  * - **Not installed means not installed.** Returning `false` makes
  *   `quitAndInstall` stay open instead of quitting, and the row says the update
- *   was not installed. No `error` event is dispatched: the `error` handler below
- *   turns every error into `idle`, which hides the row (KYB-606), and that
- *   would overwrite the message.
+ *   was not installed. No `error` event is dispatched: the push below carries
+ *   the reason, and an `error` would replace it with the raw message.
  * - **A failed install stops install-on-quit for the rest of the session.**
  *   electron-updater re-arms it after a failed install (`BaseUpdater.js:25`), so
  *   quitting after a cancel asked again, twice, with no window on screen. The
