@@ -260,6 +260,21 @@ for (const [name, input] of NOT_RELOAD_KEYS) {
   });
 }
 
+/**
+ * From `start`, the text up to the end of the first arrow function's body:
+ * braces counted, so a `});` inside the body does not end it early.
+ */
+function arrowBodyFrom(code, start) {
+  const open = code.indexOf("{", code.indexOf("=>", start));
+  assert.notEqual(open, -1, "no arrow function body after browser-window-created");
+  let depth = 0;
+  for (let i = open; i < code.length; i++) {
+    if (code[i] === "{") depth++;
+    else if (code[i] === "}" && --depth === 0) return code.slice(start, i + 1);
+  }
+  assert.fail("the browser-window-created handler never closes");
+}
+
 test("KYB-718 AC8: src/main/index.ts adds the reload-key listener to every window it creates", () => {
   const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
   const code = withoutComments(readFileSync(join(root, "src/main/index.ts"), "utf8"));
@@ -267,8 +282,8 @@ test("KYB-718 AC8: src/main/index.ts adds the reload-key listener to every windo
   assert.match(code, /import\s*\{[^}]*\binstallDeveloperShortcuts\b[^}]*\}\s*from\s*"\.\/appMenu"/, "index.ts does not import installDeveloperShortcuts");
   const start = code.indexOf('app.on("browser-window-created"');
   assert.notEqual(start, -1, "index.ts no longer handles browser-window-created");
-  const handler = code.slice(start, code.indexOf("});", start));
-  assert.match(handler, /optimizer\.watchWindowShortcuts\(window\)/, "the toolkit handler is no longer installed on each window");
+  const handler = arrowBodyFrom(code, start);
+  assert.match(handler, /optimizer\.watchWindowShortcuts\(window[,)]/, "the toolkit handler is no longer installed on each window");
   assert.match(
     handler,
     /if\s*\(\s*installDeveloperShortcuts\s*\)\s*installDeveloperShortcuts\(window\)/,

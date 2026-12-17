@@ -306,7 +306,12 @@ if (!gotTheLock) {
     registerUpdater(() => mainWindow);
     startLocalExec();
     app.on("browser-window-created", (_, window) => {
-      optimizer.watchWindowShortcuts(window);
+      // `zoom: true` stops the toolkit cancelling Ctrl/Cmd+- and Ctrl/Cmd+Shift+=,
+      // which it does by default in every build, so the View menu's Zoom Out
+      // and Zoom In accelerators get them, as Actual Size already gets Ctrl+0
+      // (KYB-719). Its other shortcut handling does not depend on `zoom`.
+      // `escToCloseWindow` is its default; the toolkit's types require it.
+      optimizer.watchWindowShortcuts(window, { escToCloseWindow: false, zoom: true });
       // A developer build only (KYB-718): Ctrl+R and Ctrl+Shift+R reload, which
       // the toolkit above otherwise swallows in a packaged build. `null`, and
       // dropped by the bundler, in every other build.
