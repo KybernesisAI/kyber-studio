@@ -1,4 +1,5 @@
 import { type ReactNode, useEffect, useState } from "react";
+import { SaveFailureRow } from "./SaveFailureRow";
 import { UpdateRow } from "./UpdateRow";
 import type { Agent, Block, Room } from "@shared/types";
 import { useStore } from "@/lib/store";
@@ -366,7 +367,8 @@ export function Sidebar(): ReactNode {
       </div>
 
       <div className="sidebar__foot">
-        {/* Above Plugins, and only when there is something to do. */}
+        {/* Above Plugins, and only when there is something to say. */}
+        <SaveFailureRow />
         <UpdateRow />
         <button className="foot-row" onClick={() => setPluginsOpen(true)}>
           <Icon name="plug" />
