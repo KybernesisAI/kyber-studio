@@ -27,11 +27,11 @@ test("signed in, with the thread adopted", async (t) => {
   assert.equal(unhandled.length, 0);
 });
 
-for (const [how, saveState] of [
-  ["resolves saying it failed", async () => ({ ok: false, error: "EACCES: permission denied" })],
+for (const [how, saveState, reason] of [
+  ["resolves saying it failed", async () => ({ ok: false, error: "EACCES: permission denied" }), /EACCES/],
   ["rejects", async () => {
     throw new Error("the bridge is gone");
-  }],
+  }, /the bridge is gone/],
 ]) {
   test(`a message is shown and sent while every save ${how}`, async (t) => {
     captureLogs(t);
@@ -49,7 +49,7 @@ for (const [how, saveState] of [
       `the message was not sent: ${JSON.stringify(bridge.sends.slice(before))}`,
     );
     assert.equal(occurrences(useStore, REMOTE_AGENT.id, text), 1, "the message was lost or duplicated");
-    assert.ok(useStore.getState().saveFailures["conversations.json"], "the failure was not recorded");
+    assert.match(useStore.getState().saveFailures["conversations.json"] ?? "", reason, "this failure was not recorded");
     assert.deepEqual(unhandled, [], "a failed save was left as an unhandled rejection");
     assert.equal(errors.mock.callCount(), 0, `errors were logged: ${JSON.stringify(errors.mock.calls.map((c) => c.arguments))}`);
   });

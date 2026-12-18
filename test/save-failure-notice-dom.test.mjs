@@ -28,14 +28,21 @@ globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 const realSetTimeout = globalThis.setTimeout;
 const sleep = (ms) => new Promise((resolve) => realSetTimeout(resolve, ms));
 
-/** How the bridge's next saves go: "ok", "fail" (resolves saying so) or "reject". */
+/**
+ * How the bridge's next saves go: "ok", "fail" (resolves saying so), "reject",
+ * or "throw" (throws before returning a promise at all).
+ */
 let mode = "ok";
+/** Every save as the bridge received it, in order. */
+const received = [];
 const EPERM = "EPERM: operation not permitted, rename 'conversations.json.tmp' -> 'conversations.json'";
 window.studio = new Proxy(
   {
-    saveState: async ({ name }) => {
-      if (mode === "reject") throw new Error(`the bridge is gone (${name})`);
-      return mode === "fail" ? { ok: false, error: EPERM } : { ok: true };
+    saveState: ({ name }) => {
+      received.push(name);
+      if (mode === "throw") throw new Error(`the bridge threw (${name})`);
+      if (mode === "reject") return Promise.reject(new Error(`the bridge is gone (${name})`));
+      return Promise.resolve(mode === "fail" ? { ok: false, error: EPERM } : { ok: true });
     },
     loadState: async () => null,
     // What the sidebar's update row reads on mount: nothing to show.
@@ -128,4 +135,33 @@ test("saves that keep failing the same way do not change the store again", async
   assert.equal(changes, 0, `20 identical failures changed the store ${changes} times`);
   mode = "ok";
   await saves(() => useStore.getState().persist());
+});
+
+test("the save reaches the bridge before persist and setWorkspace return", () => {
+  // `invoke` sends at once, so a save made now must be made now: deferred, it
+  // would reach main behind a quit or a send made after it in the same tick.
+  mode = "ok";
+  received.length = 0;
+  useStore.getState().persist();
+  assert.deepEqual(received, ["conversations.json"], "persist returned before the save was made");
+  useStore.getState().setWorkspace("agent-a", "/home/p/project");
+  assert.deepEqual(received, ["conversations.json", "workspaces.json"], "setWorkspace returned before the save was made");
+});
+
+test("a bridge that throws synchronously counts as failing, and throws nothing into the caller", async (t) => {
+  const unhandled = [];
+  const onUnhandled = (reason) => unhandled.push(reason);
+  process.on("unhandledRejection", onUnhandled);
+  t.after(() => process.off("unhandledRejection", onUnhandled));
+
+  mode = "throw";
+  await saves(() => assert.doesNotThrow(() => useStore.getState().persist()));
+  assert.equal(notice()?.textContent, "Conversations aren't being saved");
+  assert.ok(notice().title.includes("the bridge threw"), notice().title);
+  assert.deepEqual(unhandled, []);
+
+  mode = "ok";
+  await saves(() => useStore.getState().persist());
+  assert.equal(notice(), null);
+  assert.equal("conversations.json" in useStore.getState().saveFailures, false, "a cleared file is still a key");
 });

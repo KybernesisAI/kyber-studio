@@ -963,17 +963,34 @@ function saveFile(
   if (!bridge) return;
   const record = (error: string | undefined): void => {
     if (get().saveFailures[name] === error) return;
-    set((s) => ({ saveFailures: { ...s.saveFailures, [name]: error } }));
+    set((s) => {
+      const next = { ...s.saveFailures };
+      if (error === undefined) delete next[name];
+      else next[name] = error;
+      return { saveFailures: next };
+    });
   };
-  // Inside `then`, so a bridge that throws synchronously is caught too.
-  void Promise.resolve()
-    .then(() => bridge.saveState({ name, value }))
-    .then(
-      // Only an explicit failure counts: an older bridge, or a test's, resolves
-      // with nothing for a good save.
-      (result) => record(result && typeof result === "object" && result.ok === false ? result.error || "unknown error" : undefined),
-      (error: unknown) => record(error instanceof Error ? error.message : String(error)),
-    );
+  // Called now, not a microtask later: `invoke` sends at once, so the save
+  // still reaches main ahead of any bridge call made after it in the same
+  // tick, a quit or a send among them. A bridge that throws synchronously is
+  // caught here and counted like a rejection.
+  let pending: Promise<unknown>;
+  try {
+    pending = Promise.resolve(bridge.saveState({ name, value }));
+  } catch (error) {
+    pending = Promise.reject(error);
+  }
+  void pending.then(
+    // Only an explicit failure counts: an older bridge, or a test's, resolves
+    // with nothing for a good save.
+    (result) =>
+      record(
+        result && typeof result === "object" && (result as { ok?: unknown }).ok === false
+          ? (result as { error?: string }).error || "unknown error"
+          : undefined,
+      ),
+    (error: unknown) => record(error instanceof Error ? error.message : String(error)),
+  );
 }
 
 /**
