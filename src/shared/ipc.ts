@@ -4,6 +4,9 @@ import type { Replayed } from "./sessionReplay";
 import type { ReplayGone } from "./sessionGone";
 import type { QuestionRequest } from "./asks";
 
+/** What a state save did: written, or not and why (KYB-638). */
+export type SaveStateResult = { ok: true } | { ok: false; error: string };
+
 /**
  * One of this person's threads, as the control-plane directory knows it.
  *
@@ -11,9 +14,6 @@ import type { QuestionRequest } from "./asks";
  * carries only enough to list a thread and open it on a device that has never
  * seen it.
  */
-/** What a state save did: written, or not and why (KYB-638). */
-export type SaveStateResult = { ok: true } | { ok: false; error: string };
-
 export interface IndexedSession {
   agent: string;
   sessionId: string;

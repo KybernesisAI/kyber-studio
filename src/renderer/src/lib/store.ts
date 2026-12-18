@@ -940,34 +940,6 @@ function isGone(get: () => State, agentId: string, sessionId: string | undefined
 /** The session each live watch follows, so a refusal can name the conversation it was about. */
 const watchedSessions = new Map<string, string>();
 
-/**
- * The agent no longer has this conversation (KYB-657). One handler, whichever
- * read found out: the history replay, the live watch, a launch or a switch of
- * agent all end up here.
- *
- * It stops the watch and remembers the id, so nothing asks for it again. What
- * is on screen stays: it is this device's own copy, and the agent has nothing
- * to replace it with. Not while a turn of ours is running: the send owns the
- * session then, and starts a fresh one itself when the agent refuses it.
- *
- * What the chat does next depends on what the conversation was to it
- * (KYB-662):
- *
- * - A conversation opened from the drawer to READ, on an agent that keeps one
- *   thread. The chat stays on it, says why it is empty or why it stops, and
- *   it is read-only: the way on is back to the thread. Said again each time it
- *   is opened, since `hydrate` comes here for an id already known gone.
- * - The person's THREAD, on such an agent, including one known to be such
- *   only from what was saved, before `/thread` answers this launch (KYB-668).
- *   The thread carries on: the next message goes to the thread's address and
- *   the agent starts afresh there. The dead id is dropped, the transcript
- *   stays, and one line says so.
- * - Anything else (an agent with many conversations, or one not yet known to
- *   keep a thread). The chat lets go of it: the saved choice becomes a new
- *   conversation, so a relaunch starts clean, and the chat says what happened.
- *   If the agent turns out to keep a thread, `loadThread` turns the notice
- *   into the thread's line.
- */
 /** The state files the renderer saves, each a part of the save-failure notice (KYB-638). */
 export type SavedFile = "conversations.json" | "workspaces.json";
 
@@ -1004,6 +976,34 @@ function saveFile(
     );
 }
 
+/**
+ * The agent no longer has this conversation (KYB-657). One handler, whichever
+ * read found out: the history replay, the live watch, a launch or a switch of
+ * agent all end up here.
+ *
+ * It stops the watch and remembers the id, so nothing asks for it again. What
+ * is on screen stays: it is this device's own copy, and the agent has nothing
+ * to replace it with. Not while a turn of ours is running: the send owns the
+ * session then, and starts a fresh one itself when the agent refuses it.
+ *
+ * What the chat does next depends on what the conversation was to it
+ * (KYB-662):
+ *
+ * - A conversation opened from the drawer to READ, on an agent that keeps one
+ *   thread. The chat stays on it, says why it is empty or why it stops, and
+ *   it is read-only: the way on is back to the thread. Said again each time it
+ *   is opened, since `hydrate` comes here for an id already known gone.
+ * - The person's THREAD, on such an agent, including one known to be such
+ *   only from what was saved, before `/thread` answers this launch (KYB-668).
+ *   The thread carries on: the next message goes to the thread's address and
+ *   the agent starts afresh there. The dead id is dropped, the transcript
+ *   stays, and one line says so.
+ * - Anything else (an agent with many conversations, or one not yet known to
+ *   keep a thread). The chat lets go of it: the saved choice becomes a new
+ *   conversation, so a relaunch starts clean, and the chat says what happened.
+ *   If the agent turns out to keep a thread, `loadThread` turns the notice
+ *   into the thread's line.
+ */
 function conversationGone(
   get: () => State,
   set: (partial: Partial<State> | ((s: State) => Partial<State>)) => void,
