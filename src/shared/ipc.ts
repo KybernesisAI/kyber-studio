@@ -11,6 +11,9 @@ import type { QuestionRequest } from "./asks";
  * carries only enough to list a thread and open it on a device that has never
  * seen it.
  */
+/** What a state save did: written, or not and why (KYB-638). */
+export type SaveStateResult = { ok: true } | { ok: false; error: string };
+
 export interface IndexedSession {
   agent: string;
   sessionId: string;
@@ -575,7 +578,8 @@ export interface StudioApi {
   /** Rebuild a conversation this device has never seen from the agent's stream. */
   replaySession(input: { url: string; sessionId: string; limit?: number }): Promise<Replayed | ReplayGone | null>;
   loadState<T>(name: string): Promise<T | null>;
-  saveState(input: { name: string; value: unknown }): Promise<void>;
+  /** Never rejects for a failed write: the result says so, with the reason (KYB-638). */
+  saveState(input: { name: string; value: unknown }): Promise<SaveStateResult>;
   /** Native folder picker; null when cancelled. */
   pickFolder(): Promise<string | null>;
   /**

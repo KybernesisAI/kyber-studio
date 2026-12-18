@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { app, dialog } from "electron";
+import type { SaveStateResult } from "@shared/ipc";
 
 import { writeAtomic } from "./atomicWrite";
 
@@ -32,7 +33,13 @@ export function loadState<T>(name: string, fallback: T): T {
   }
 }
 
-export function saveState(name: string, value: unknown): void {
+/**
+ * Saves `value` as `name` in userData. Never throws: the result says whether
+ * the file was written, and with what error if not, so the renderer can tell
+ * the person their changes are not being kept (KYB-638). A caller that ignores
+ * the result behaves as it did when this returned nothing.
+ */
+export function saveState(name: string, value: unknown): SaveStateResult {
   try {
     // Atomic, and it tidies up after itself when it cannot be — see
     // ./atomicWrite for why the rename matters and what a failure leaves.
@@ -41,10 +48,14 @@ export function saveState(name: string, value: unknown): void {
     // Every save republishes the mode, so a file left at 0644 by an older
     // version is narrowed on its next save.
     writeAtomic(file(name), JSON.stringify(value), { mode: 0o600 });
+    return { ok: true };
   } catch (error) {
     // Losing a save is survivable; crashing on one is not. But a lost save
-    // must at least be visible to whoever reads the log (KYB-621).
-    console.error(`[state] could not save ${name}: ${error instanceof Error ? error.message : String(error)}`);
+    // must at least be visible to whoever reads the log (KYB-621), and to the
+    // person whose changes it was carrying (KYB-638).
+    const message = error instanceof Error ? error.message : String(error);
+    console.error(`[state] could not save ${name}: ${message}`);
+    return { ok: false, error: message };
   }
 }
 

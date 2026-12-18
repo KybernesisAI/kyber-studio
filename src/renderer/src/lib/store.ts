@@ -968,6 +968,42 @@ const watchedSessions = new Map<string, string>();
  *   If the agent turns out to keep a thread, `loadThread` turns the notice
  *   into the thread's line.
  */
+/** The state files the renderer saves, each a part of the save-failure notice (KYB-638). */
+export type SavedFile = "conversations.json" | "workspaces.json";
+
+/**
+ * Save one state file, and keep `saveFailures` true to how that file's saves
+ * are going (KYB-638).
+ *
+ * Not awaited by anyone, as before: a save must never hold up or break what the
+ * person is doing. So a rejected bridge call is caught here and counted as a
+ * failure, never left as an unhandled rejection. The store only changes when
+ * the file moves between failing and saving, or the reason changes, so a save
+ * that fails on every keystroke does not re-render on every keystroke.
+ */
+function saveFile(
+  get: () => State,
+  set: (partial: Partial<State> | ((s: State) => Partial<State>)) => void,
+  name: SavedFile,
+  value: unknown,
+): void {
+  const bridge = window.studio;
+  if (!bridge) return;
+  const record = (error: string | undefined): void => {
+    if (get().saveFailures[name] === error) return;
+    set((s) => ({ saveFailures: { ...s.saveFailures, [name]: error } }));
+  };
+  // Inside `then`, so a bridge that throws synchronously is caught too.
+  void Promise.resolve()
+    .then(() => bridge.saveState({ name, value }))
+    .then(
+      // Only an explicit failure counts: an older bridge, or a test's, resolves
+      // with nothing for a good save.
+      (result) => record(result && typeof result === "object" && result.ok === false ? result.error || "unknown error" : undefined),
+      (error: unknown) => record(error instanceof Error ? error.message : String(error)),
+    );
+}
+
 function conversationGone(
   get: () => State,
   set: (partial: Partial<State> | ((s: State) => Partial<State>)) => void,
@@ -1526,6 +1562,11 @@ interface State {
   manageError: string | null;
   /** Per-agent project folder on this machine, sent as context each turn. */
   workspaces: Record<string, string | undefined>;
+  /**
+   * Why each state file's saves are failing, while they are; absent once one
+   * succeeds. What the sidebar's save-failure row shows (KYB-638).
+   */
+  saveFailures: Partial<Record<SavedFile, string>>;
   streaming: Record<string, string>;
 
   select(id: string): void;
@@ -1730,6 +1771,7 @@ export const useStore = create<State>((set, get) => ({
   installing: null,
   manageError: null,
   workspaces: {},
+  saveFailures: {},
   streaming: {},
 
   select: (id) => {
@@ -3405,7 +3447,7 @@ export const useStore = create<State>((set, get) => ({
 
   setWorkspace: (agentId, path) => {
     set((s) => ({ workspaces: { ...s.workspaces, [agentId]: path ?? undefined } }));
-    void window.studio?.saveState({ name: "workspaces.json", value: get().workspaces });
+    saveFile(get, set, "workspaces.json", get().workspaces);
   },
 
   chooseWorkspace: async (agentId) => {
@@ -3455,19 +3497,16 @@ export const useStore = create<State>((set, get) => ({
 
   /** Write the transcript now. Cheap, and called at every point worth surviving. */
   persist: () => {
-    void window.studio?.saveState({
-      name: "conversations.json",
-      value: {
-        conversations: get().conversations,
-        sessions: get().sessions,
-        streamIndexes: get().streamIndexes,
-        prefs: get().prefs,
-        rooms: get().rooms,
-        sessionChoice: get().sessionChoice,
-        goneSessions: get().goneSessions,
-        threadCopy: get().threadCopy,
-        keepsThread: get().keepsThread,
-      },
+    saveFile(get, set, "conversations.json", {
+      conversations: get().conversations,
+      sessions: get().sessions,
+      streamIndexes: get().streamIndexes,
+      prefs: get().prefs,
+      rooms: get().rooms,
+      sessionChoice: get().sessionChoice,
+      goneSessions: get().goneSessions,
+      threadCopy: get().threadCopy,
+      keepsThread: get().keepsThread,
     });
   },
 

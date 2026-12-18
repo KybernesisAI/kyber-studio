@@ -345,9 +345,11 @@ export function registerIpc(): void {
   );
 
   ipcMain.handle("studio:loadState", (_e, name: string) => loadState(name, null));
-  ipcMain.handle("studio:saveState", (_e, input: { name: string; value: unknown }) => {
-    saveState(input.name, input.value);
-  });
+  // Resolves with the outcome rather than rejecting: an Error does not survive
+  // the IPC boundary, and the renderer needs the reason to show it (KYB-638).
+  ipcMain.handle("studio:saveState", (_e, input: { name: string; value: unknown }) =>
+    saveState(input.name, input.value),
+  );
   ipcMain.handle("studio:pickFolder", () => pickFolder());
 
   ipcMain.handle("studio:vaultList", (_e, agent: string) => vaultList(agent));
