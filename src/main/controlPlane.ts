@@ -1925,10 +1925,17 @@ export async function voiceManifest(
   if (!s?.bundle || !url) return null;
   const base = url.replace(/\/$/, "");
   try {
-    const res = await fetch(`${base}/eve/v1/voice/manifest`, {
+    let res = await fetch(`${base}/eve/v1/voice/manifest`, {
       headers: authHeaders(s, { bundle: true }),
       signal: AbortSignal.timeout(10_000),
     });
+    // An agent on Claude Code serves its voice under /claude/v1.
+    if (res.status === 404) {
+      res = await fetch(`${base}/claude/v1/voice/manifest`, {
+        headers: authHeaders(s, { bundle: true }),
+        signal: AbortSignal.timeout(10_000),
+      });
+    }
     if (!res.ok) return null;
     const data = (await res.json().catch(() => null)) as
       | { enabled?: boolean; voice?: string; displayName?: string }

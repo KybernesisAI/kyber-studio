@@ -13,7 +13,11 @@ export interface ComputerConnection {
 
 export async function connectComputer(agent: Agent): Promise<ComputerConnection> {
   if (!window.studio || !agent.url) throw new Error("This agent has no URL.");
-  const res = await window.studio.manage({ url: agent.url, path: "/computer/ticket", body: {} });
+  // An agent on Claude Code serves the same routes under /claude/v1.
+  const res =
+    agent.kind === "claude"
+      ? await window.studio.claude({ url: agent.url, path: "/computer/ticket", method: "POST", body: {} })
+      : await window.studio.manage({ url: agent.url, path: "/computer/ticket", body: {} });
   if (!res.ok) {
     const detail = (res.data as { error?: string } | null)?.error;
     throw new Error(detail ?? `The agent would not open its screen (${res.status}).`);
