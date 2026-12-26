@@ -123,9 +123,25 @@ function AppsTab({ agent, query }: { agent: string; query: string }): ReactNode 
   useEffect(() => {
     void refresh();
     // Sign-in finishes in a browser tab, so nothing tells this window when it
-    // worked. A slow poll while the screen is open is the honest way to notice.
-    const timer = setInterval(() => void refresh(), 4000);
-    return () => clearInterval(timer);
+    // worked. A slow poll while the screen is open is the honest way to notice,
+    // but only while someone can see it: left open behind other windows, this
+    // asked the control plane fifteen times a minute for as long as the app
+    // ran, and that alone kept its database from ever going idle. Coming back
+    // to the window refreshes at once.
+    const visible = (): boolean => document.visibilityState === "visible";
+    const timer = setInterval(() => {
+      if (visible()) void refresh();
+    }, 4000);
+    const onShow = (): void => {
+      if (visible()) void refresh();
+    };
+    document.addEventListener("visibilitychange", onShow);
+    window.addEventListener("focus", onShow);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", onShow);
+      window.removeEventListener("focus", onShow);
+    };
   }, [agent]);
 
   if (!state) return <div className="empty">Loading the library…</div>;
@@ -576,13 +592,22 @@ function McpTab({ agent, query }: { agent: string; query: string }): ReactNode {
         await refresh();
       }
     };
-    const timer = setInterval(() => void look(), 2_000);
+    // A window on a second monitor is still visible, so the phone case holds;
+    // a minimised one is looked at again the moment it comes back.
+    const timer = setInterval(() => {
+      if (document.visibilityState === "visible") void look();
+    }, 2_000);
     const onFocus = (): void => void look();
+    const onShow = (): void => {
+      if (document.visibilityState === "visible") void look();
+    };
     window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onShow);
     return () => {
       cancelled = true;
       clearInterval(timer);
       window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onShow);
     };
   }, [waitedOn, agent]);
 
