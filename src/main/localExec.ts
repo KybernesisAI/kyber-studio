@@ -600,8 +600,9 @@ const PATH_ACTIONS: readonly LocalAction[] = ["read-file", "write-file", "list-d
  */
 export function missingPathRefusal(action: LocalAction, payload: Record<string, unknown> | undefined): string | null {
   if (!PATH_ACTIONS.includes(action)) return null;
-  const path = payload?.path;
-  if (path !== undefined && path !== null && path !== "") return null;
+  // The same expression the executors resolve, so nothing that coerces to ""
+  // (an array such as `[]`, say) passes here and then resolves to the cwd.
+  if (String(payload?.path ?? "") !== "") return null;
   const op = payload?.op;
   const named =
     action === "read-file" && op === "search"

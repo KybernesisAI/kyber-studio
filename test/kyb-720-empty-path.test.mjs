@@ -95,6 +95,18 @@ for (const op of OPERATIONS) {
   }
 }
 
+test("a path that coerces to the empty string is refused the same way", async () => {
+  // The executors resolve `String(payload.path ?? "")`, and `String([])` is "".
+  for (const path of [[], [""], null]) {
+    await assert.rejects(
+      executeLocalAction("list-directory", { path }),
+      { message: refusalFor("list-directory") },
+      `path ${JSON.stringify(path)} was not refused`,
+    );
+  }
+  assertWorkUntouched("a coerced path");
+});
+
 // ---- level 2: the real relay handler --------------------------------------------
 
 for (const setting of ["ask", "always"]) {
