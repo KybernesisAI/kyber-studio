@@ -26,19 +26,34 @@ writeFileSync(file, "tcc stand-in\n");
 
 beforeEach(() => relay.reset());
 
-/** Make reading `file` fail with `code`, as the operating system would, for the length of one test. */
-function refuseReading(t, code) {
-  const real = fs.readFileSync;
-  t.mock.method(fs, "readFileSync", function (path, ...rest) {
-    if (String(path) === file) {
-      const error = new Error(`${code}: operation not permitted, open '${file}'`);
+/**
+ * Make `fs[name]` throw `code` for every path `refuses(path)` accepts, as the
+ * operating system would, for the length of one test. Restored, and the ESM
+ * bindings synced again, when the test ends, so nothing leaks into the next.
+ * `realpathSync.native` is a property of `realpathSync`, mocked on it.
+ */
+function refuse(t, name, code, refuses) {
+  const owner = name === "realpathSync.native" ? fs.realpathSync : fs;
+  const key = name === "realpathSync.native" ? "native" : name;
+  const real = owner[key];
+  const mocked = t.mock.method(owner, key, function (path, ...rest) {
+    if (refuses(String(path))) {
+      const error = new Error(`${code}: operation not permitted, ${name} '${path}'`);
       error.code = code;
       throw error;
     }
     return real.call(this, path, ...rest);
   });
   syncBuiltinESMExports();
-  t.after(() => syncBuiltinESMExports());
+  t.after(() => {
+    mocked.mock.restore();
+    syncBuiltinESMExports();
+  });
+}
+
+/** Make reading `file` fail with `code`, for the length of one test. */
+function refuseReading(t, code) {
+  refuse(t, "readFileSync", code, (path) => path === file);
 }
 
 async function onPlatform(value, fn) {
@@ -94,4 +109,97 @@ test("KYB-721 I.5: osRefusal names TCC for EPERM on darwin only, and leaves EACC
   assert.equal(localExec.osRefusal(eperm, "linux"), eperm);
   assert.equal(localExec.osRefusal(eperm, "win32"), eperm);
   assert.equal(localExec.osRefusal(eacces, "darwin"), eacces);
+});
+
+// ---- B2: TCC refusals inside the walks, and on stat and realpath -------------------
+
+const searchRoot = join(relay.dir, "SearchMe");
+const locked = join(searchRoot, "Locked");
+mkdirSync(locked, { recursive: true });
+writeFileSync(join(searchRoot, "open.txt"), "KYB721_TCC open\n");
+writeFileSync(join(locked, "inside.txt"), "KYB721_TCC inside\n");
+
+/** Serve `action` on `payload` under a grant of that effect on `searchRoot` and `folder`. */
+async function underGrant(action, payload) {
+  writeFileSync(
+    relay.permsPath,
+    JSON.stringify({ grants: [{ action, path: searchRoot, kind: "dir" }, { action, path: folder, kind: "dir" }] }),
+  );
+  const pending = relay.request(action, payload);
+  const first = await pending.first;
+  if (first.card) localExec.answerAsk(first.card.id, false, false);
+  assert.ok(!first.card, "a card was drawn under a grant");
+  return first.response;
+}
+
+/** An error response that is TCC's, not `denied`, not an empty success. */
+function isMacosRefusal(response) {
+  assert.equal(response.denied, undefined, `relayed as denied: ${JSON.stringify(response)}`);
+  assert.equal(response.result, undefined, `answered as a success: ${JSON.stringify(response)}`);
+  assert.deepEqual(Object.keys(response).sort(), ["error", "id"]);
+  assert.match(response.error, /macOS refused/);
+  assert.match(response.error, /System Settings > Privacy & Security > Files and Folders/);
+}
+
+test("KYB-721 B2: on macOS, a search whose root macOS refuses is answered with the macOS refusal, not an empty success", async (t) => {
+  refuse(t, "readdirSync", "EPERM", (path) => path === searchRoot);
+  const response = await onPlatform("darwin", () => underGrant("read-file", { op: "search", path: searchRoot, pattern: "KYB721_TCC" }));
+  isMacosRefusal(response);
+});
+
+test("KYB-721 B2: on macOS, a list whose root macOS refuses is answered with the macOS refusal", async (t) => {
+  refuse(t, "readdirSync", "EPERM", (path) => path === searchRoot);
+  isMacosRefusal(await onPlatform("darwin", () => underGrant("list-directory", { path: searchRoot })));
+});
+
+test("KYB-721 B2: on macOS, a refused subfolder is named in refused while the other hits still come back", async (t) => {
+  refuse(t, "readdirSync", "EPERM", (path) => path === locked);
+  const response = await onPlatform("darwin", () => underGrant("read-file", { op: "search", path: searchRoot, pattern: "KYB721_TCC" }));
+  assert.ok(response.result, `not served: ${JSON.stringify(response)}`);
+  assert.deepEqual(response.result.hits.map((h) => h.path), [join(searchRoot, "open.txt")]);
+  assert.deepEqual(response.result.refused, [locked]);
+  assert.equal(response.result.refusedBecause, localExec.MACOS_REFUSAL);
+});
+
+test("KYB-721 B2: on macOS, a refused subfolder of a list is named in refused, and the rest is listed", async (t) => {
+  refuse(t, "readdirSync", "EPERM", (path) => path === locked);
+  const response = await onPlatform("darwin", () => underGrant("list-directory", { path: searchRoot, depth: 2 }));
+  assert.ok(response.result, `not served: ${JSON.stringify(response)}`);
+  const paths = response.result.entries.map((e) => e.path);
+  assert.ok(paths.includes(join(searchRoot, "open.txt")) && paths.includes(locked), JSON.stringify(paths));
+  assert.deepEqual(response.result.refused, [locked]);
+  assert.equal(response.result.refusedBecause, localExec.MACOS_REFUSAL);
+});
+
+test("KYB-721 B2: off macOS, a deeper folder that cannot be read is skipped by search as before, with no refused", async (t) => {
+  refuse(t, "readdirSync", "EPERM", (path) => path === locked);
+  const response = await onPlatform("linux", () => underGrant("read-file", { op: "search", path: searchRoot, pattern: "KYB721_TCC" }));
+  assert.deepEqual(response.result.hits.map((h) => h.path), [join(searchRoot, "open.txt")]);
+  assert.equal(response.result.refused, undefined);
+});
+
+test("KYB-721 B2: off macOS, a deeper folder that cannot be read fails the list, as it did before KYB-721", async (t) => {
+  refuse(t, "readdirSync", "EPERM", (path) => path === locked);
+  const response = await onPlatform("linux", () => underGrant("list-directory", { path: searchRoot, depth: 2 }));
+  assert.match(response.error ?? "", /^EPERM/, JSON.stringify(response));
+});
+
+test("KYB-721 B2: on macOS, a stat that macOS refuses on a read gives the macOS refusal, not No such file", async (t) => {
+  refuse(t, "statSync", "EPERM", (path) => path === file);
+  const response = await onPlatform("darwin", readUnderGrant);
+  isMacosRefusal(response);
+  assert.doesNotMatch(response.error, /No such file/);
+});
+
+test("KYB-721 B2: on macOS, a realpath that macOS refuses is answered with the macOS refusal and no card, not resolved by spelling", async (t) => {
+  refuse(t, "realpathSync.native", "EPERM", (path) => path.startsWith(folder));
+  const response = await onPlatform("darwin", async () => {
+    const pending = relay.request("read-file", { path: file });
+    const first = await pending.first;
+    if (first.card) localExec.answerAsk(first.card.id, false, false);
+    assert.ok(!first.card, "a card was drawn for a location that could not be resolved");
+    return first.response;
+  });
+  assert.equal(response.denied, undefined);
+  assert.match(response.error ?? "", /macOS refused/);
 });

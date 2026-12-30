@@ -6,13 +6,18 @@ import { type Stats, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync
 import { hostname, platform } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import {
+  type AncestorIdentities,
   type GrantKind,
   type PathGrant,
+  ancestorIdentities,
   coveredByAny,
   covers,
+  fileIdentity,
   inNeverGrantable,
-  isWithin,
+  isMissing,
   resolveAtCallTime,
+  withIdentities,
+  withinProtected,
 } from "./pathScope";
 import { type ProtectedPath, pathPlatform, protectedPaths } from "./protectedPaths";
 import * as electron from "electron";
@@ -251,6 +256,10 @@ export function clearServerPermissions(serverIds: readonly string[]): void {
  * target is compared in its resolved form: if `~/.ssh` is a link into
  * `~/dotfiles`, the key a request reaches resolves under `~/dotfiles`, and
  * only the resolved entry catches it.
+ *
+ * Each existing entry also carries its file identity (`fileIdentity`), so a
+ * target reached by a spelling `realpath` does not merge (a macOS firmlink, a
+ * Windows UNC path) is still recognised (`withinProtected` in ./pathScope).
  */
 export function protectedNow(): ProtectedPath[] {
   const home = app.getPath("home");
@@ -262,16 +271,21 @@ export function protectedNow(): ProtectedPath[] {
     userData: app.getPath("userData"),
   });
   const out: ProtectedPath[] = [];
-  for (const entry of list) {
+  for (const entry of withIdentities(list, fileIdentity)) {
     out.push(entry);
     try {
       const resolved = resolveAtCallTime(entry.path);
-      if (resolved !== entry.path) out.push({ path: resolved, neverByName: entry.neverByName });
+      if (resolved !== entry.path) out.push({ ...entry, path: resolved });
     } catch {
       /* the built form still stands */
     }
   }
   return out;
+}
+
+/** A fresh, memoised identity lookup for one decision or one walk (`ancestorIdentities` in ./pathScope). */
+function identitiesNow(platform: string): AncestorIdentities {
+  return ancestorIdentities(fileIdentity, platform);
 }
 
 function isGrant(value: unknown): value is LocalGrant {
@@ -320,14 +334,15 @@ export function addGrant(action: PathAction, path: string, kind: GrantKind): voi
   if (kind !== "file" && kind !== "dir") throw new Error("Refused: a grant is on a file or a folder.");
   const platform = process.platform;
   const protectedList = protectedNow();
-  if (inNeverGrantable(path, protectedList, platform)) {
+  const ids = identitiesNow(platform);
+  if (inNeverGrantable(path, protectedList, platform, ids)) {
     throw new Error("Refused: Studio's own settings are never granted.");
   }
   const grant: LocalGrant = { action, path, kind };
   const kept = readGrants().filter((g) => {
     if (g.action !== action) return true;
     if (g.path === path && g.kind === kind) return false;
-    return !(kind === "dir" && covers(grant, g.path, protectedList, platform));
+    return !(kind === "dir" && covers(grant, g.path, protectedList, platform, ids));
   });
   writeGrants([...kept, grant]);
 }
@@ -342,7 +357,8 @@ export function revokeGrant(action: string, path: string): void {
 /** Whether a stored grant is on or inside a protected location, for Settings to say so. */
 export function grantIsProtected(grant: PathGrant): boolean {
   const platform = process.platform;
-  return protectedNow().some((p) => isWithin(grant.path, p.path, platform));
+  const ids = identitiesNow(platform);
+  return protectedNow().some((p) => withinProtected(grant.path, p, platform, ids));
 }
 
 // ── the ask flow ────────────────────────────────────────────────────────────
@@ -378,6 +394,8 @@ export interface PathScope {
   grants: PathGrant[];
   protectedList: ProtectedPath[];
   platform: string;
+  /** The identity lookup the decision used, kept for the walk so each folder is looked up once. */
+  ids: AncestorIdentities;
 }
 
 /** The outcome of deciding one request: run it (within a scope, for a path effect), refuse it, or answer it as an error. */
@@ -446,14 +464,20 @@ async function authorizePath(sender: WebContents | null, request: LocalRequest &
   if (missing) return { outcome: "error", message: missing };
   const platform = process.platform;
   const protectedList = protectedNow();
+  const ids = identitiesNow(platform);
   let target: string;
   try {
     target = resolveAtCallTime(String(payload.path));
   } catch (error) {
-    // A link loop: no location to decide on, so nothing to ask about.
-    return { outcome: "error", message: `${operationName(action, payload)} failed: ${error instanceof Error ? error.message : String(error)}` };
+    // A link loop, or a location the process may not look at (on macOS, TCC):
+    // no location to decide on, so nothing to ask about.
+    const reason = osRefusal(error, platform);
+    return {
+      outcome: "error",
+      message: `${operationName(action, payload)} failed: ${reason instanceof Error ? reason.message : String(reason)}`,
+    };
   }
-  if (inNeverGrantable(target, protectedList, platform)) {
+  if (inNeverGrantable(target, protectedList, platform, ids)) {
     return { outcome: "error", message: configRefusal(action, payload) };
   }
   if (readPermissions()[action] === "never") return { outcome: "deny" };
@@ -468,8 +492,9 @@ async function authorizePath(sender: WebContents | null, request: LocalRequest &
     grants: [...grants, ...extra],
     protectedList,
     platform,
+    ids,
   });
-  if (coveredByAny(grants, target, protectedList, platform)) return { outcome: "allow", scope: scope() };
+  if (coveredByAny(grants, target, protectedList, platform, ids)) return { outcome: "allow", scope: scope() };
 
   if (!sender || sender.isDestroyed()) return { outcome: "deny" };
   sender.send("studio:local-ask", {
@@ -731,12 +756,50 @@ function reportedAs(payload: Record<string, unknown>, scope: PathScope): (reache
   };
 }
 
+/**
+ * `statSync`, or null when the location does not exist (`ENOENT`, `ENOTDIR`).
+ * Any other error is thrown, so a refusal (on macOS, TCC's `EPERM`) reaches
+ * `osRefusal` instead of reading as "No such file". `existsSync` answered
+ * false for both, which told the agent a refused file was not there.
+ */
+function statOrNull(path: string): Stats | null {
+  try {
+    return statSync(path);
+  } catch (error) {
+    if (isMissing(error)) return null;
+    throw error;
+  }
+}
+
+/**
+ * Folders a walk could not read because macOS refused them (TCC), for the
+ * reply. Elsewhere, and for other errors, each walk keeps its own behaviour.
+ */
+interface Refusals {
+  /** Whether `error`, from reading the folder, is a TCC refusal to report rather than a failure. */
+  isRefusal(error: unknown): boolean;
+  add(reported: string): void;
+  /** `refused` and the sentence saying why, or nothing when no folder was refused. */
+  reply(): { refused?: string[]; refusedBecause?: string };
+}
+
+function refusals(scope: PathScope): Refusals {
+  const refused: string[] = [];
+  return {
+    isRefusal: (error) => osRefusal(error, scope.platform) !== error,
+    add: (reported) => {
+      refused.push(reported);
+    },
+    reply: () => (refused.length ? { refused, refusedBecause: MACOS_REFUSAL } : {}),
+  };
+}
+
 function readLocalFile(payload: Record<string, unknown>, scope: PathScope): unknown {
   const real = scope.target;
   const path = reportedAs(payload, scope)(real);
   const maxBytes = Number(payload.maxBytes ?? 500_000);
-  if (!existsSync(real)) throw new Error(`No such file: ${path}`);
-  const stat = statSync(real);
+  const stat = statOrNull(real);
+  if (!stat) throw new Error(`No such file: ${path}`);
   if (stat.isDirectory()) throw new Error(`${path} is a directory — use local_list.`);
   const buf = readFileSync(real);
   const truncated = buf.length > maxBytes;
@@ -779,7 +842,7 @@ function editLocalFile(payload: Record<string, unknown>, scope: PathScope): unkn
   const newString = String(payload.newString ?? "");
   const replaceAll = Boolean(payload.replaceAll);
 
-  if (!existsSync(real)) throw new Error(`No such file: ${path}`);
+  if (!statOrNull(real)) throw new Error(`No such file: ${path}`);
   if (!oldString) throw new Error("oldString is required — use local_write to create a file.");
 
   const before = readFileSync(real, "utf8");
@@ -807,7 +870,7 @@ function editLocalFile(payload: Record<string, unknown>, scope: PathScope): unkn
  * link is entered only where it resolves to somewhere covered.
  */
 function walkMayEnter(scope: PathScope, real: string): boolean {
-  return coveredByAny(scope.grants, real, scope.protectedList, scope.platform);
+  return coveredByAny(scope.grants, real, scope.protectedList, scope.platform, scope.ids);
 }
 
 /**
@@ -842,6 +905,11 @@ function walkEntry(display: string, realParent: string, name: string):
  * inside the folder carried it anywhere on the machine. Each folder is
  * entered once, by its resolved path, so a link back to an ancestor cannot
  * loop.
+ *
+ * The root is read without a guard, so an error reading it (on macOS, TCC's
+ * refusal of `~/Documents`) answers the request instead of an empty success.
+ * Deeper, a folder macOS refuses is named in `refused` and the walk goes on;
+ * any other folder that cannot be read is skipped, as before.
  */
 function searchLocal(payload: Record<string, unknown>, scope: PathScope): unknown {
   const root = scope.target;
@@ -850,7 +918,7 @@ function searchLocal(payload: Record<string, unknown>, scope: PathScope): unknow
   const glob = payload.glob ? String(payload.glob) : null;
   const maxResults = Math.min(Number(payload.maxResults ?? 60), 200);
   if (!pattern) throw new Error("pattern is required");
-  if (!existsSync(root)) throw new Error(`No such directory: ${shown(root)}`);
+  if (!statOrNull(root)) throw new Error(`No such directory: ${shown(root)}`);
 
   let re: RegExp;
   try {
@@ -862,16 +930,22 @@ function searchLocal(payload: Record<string, unknown>, scope: PathScope): unknow
   const skip = new Set([".git", "node_modules", ".next", "dist", "out", "build", ".cache"]);
   const hits: { path: string; line: number; text: string }[] = [];
   const visited = new Set<string>();
+  const refused = refusals(scope);
 
   const walk = (dir: string, realDir: string): void => {
     if (hits.length >= maxResults) return;
     if (visited.has(realDir)) return;
     visited.add(realDir);
     let names: string[];
-    try {
+    if (realDir === root) {
       names = readdirSync(dir);
-    } catch {
-      return;
+    } else {
+      try {
+        names = readdirSync(dir);
+      } catch (error) {
+        if (refused.isRefusal(error)) refused.add(shown(dir));
+        return;
+      }
     }
     for (const name of names) {
       if (hits.length >= maxResults) return;
@@ -903,7 +977,14 @@ function searchLocal(payload: Record<string, unknown>, scope: PathScope): unknow
     }
   };
   walk(root, root);
-  return { root: shown(root), pattern, count: hits.length, truncated: hits.length >= maxResults, hits };
+  return {
+    root: shown(root),
+    pattern,
+    count: hits.length,
+    truncated: hits.length >= maxResults,
+    hits,
+    ...refused.reply(),
+  };
 }
 
 function writeLocalFile(payload: Record<string, unknown>, scope: PathScope): unknown {
@@ -911,7 +992,7 @@ function writeLocalFile(payload: Record<string, unknown>, scope: PathScope): unk
   const path = reportedAs(payload, scope)(real);
   const content = String(payload.content ?? "");
   mkdirSync(dirname(real), { recursive: true });
-  const existed = existsSync(real);
+  const existed = statOrNull(real) !== null;
   writeFileSync(real, content, "utf8");
   return { path, bytes: Buffer.byteLength(content), created: !existed };
 }
@@ -922,20 +1003,33 @@ function writeLocalFile(payload: Record<string, unknown>, scope: PathScope): unk
  * Inside the scope only, as `searchLocal`: a link is listed as a link and
  * followed only where it resolves to somewhere covered, and a protected
  * folder is listed by name but not entered unless a grant names it.
+ *
+ * A folder that cannot be read fails the list, as it always has, except one
+ * below the root that macOS refuses (TCC): that is named in `refused` and the
+ * rest is still listed.
  */
 function listLocalDir(payload: Record<string, unknown>, scope: PathScope): unknown {
   const root = scope.target;
   const shown = reportedAs(payload, scope);
   const depth = Math.min(Number(payload.depth ?? 1), 3);
-  if (!existsSync(root)) throw new Error(`No such directory: ${shown(root)}`);
+  if (!statOrNull(root)) throw new Error(`No such directory: ${shown(root)}`);
 
   // Directories an agent almost never wants and which would swamp the reply.
   const skip = new Set([".git", "node_modules", ".next", "dist", "out", ".DS_Store"]);
   const entries: { path: string; type: "file" | "dir" | "symlink"; bytes?: number }[] = [];
+  const refused = refusals(scope);
 
   const walk = (dir: string, realDir: string, level: number): void => {
     if (level > depth || entries.length > 800) return;
-    for (const name of readdirSync(dir)) {
+    let names: string[];
+    try {
+      names = readdirSync(dir);
+    } catch (error) {
+      if (level === 1 || !refused.isRefusal(error)) throw error;
+      refused.add(shown(dir));
+      return;
+    }
+    for (const name of names) {
       if (skip.has(name)) continue;
       const full = join(dir, name);
       const entry = walkEntry(full, realDir, name);
@@ -956,7 +1050,7 @@ function listLocalDir(payload: Record<string, unknown>, scope: PathScope): unkno
     }
   };
   walk(root, root, 1);
-  return { root: shown(root), count: entries.length, entries };
+  return { root: shown(root), count: entries.length, entries, ...refused.reply() };
 }
 
 /**
@@ -990,10 +1084,11 @@ export function osRefusal(error: unknown, platform: string = process.platform): 
 function onceScope(action: PathAction, payload: Record<string, unknown>): PathScope {
   const platform = process.platform;
   const protectedList = protectedNow();
+  const ids = identitiesNow(platform);
   const target = resolveAtCallTime(String(payload.path));
-  if (inNeverGrantable(target, protectedList, platform)) throw new Error(configRefusal(action, payload));
+  if (inNeverGrantable(target, protectedList, platform, ids)) throw new Error(configRefusal(action, payload));
   const kind = kindOf(action, payload, target);
-  return { action, target, kind, grants: [{ path: target, kind }], protectedList, platform };
+  return { action, target, kind, grants: [{ path: target, kind }], protectedList, platform, ids };
 }
 
 /**

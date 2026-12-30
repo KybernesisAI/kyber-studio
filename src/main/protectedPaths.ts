@@ -47,6 +47,13 @@ export interface ProtectedEntry {
 export interface ProtectedPath {
   path: string;
   neverByName: boolean;
+  /**
+   * The location's file identity (device and inode, as `fileIdentity` in
+   * `pathScope.ts` writes them) when it exists. Set by the caller that knows
+   * the filesystem (`protectedNow` in `localExec.ts`); `protectedPaths` builds
+   * spellings only and leaves it unset.
+   */
+  identity?: string;
 }
 
 /** On every platform: Studio's own configuration folder, never grantable at all. */
@@ -75,10 +82,20 @@ export const PROTECTED: Readonly<Record<PathPlatform, readonly ProtectedEntry[]>
     home(".mozilla", "firefox"),
     home("snap", "firefox", "common", ".mozilla", "firefox"),
     home(".config", "google-chrome"),
+    home(".config", "google-chrome-beta"),
+    home(".config", "google-chrome-unstable"),
     home(".config", "chromium"),
     home("snap", "chromium", "common", "chromium"),
     home(".config", "microsoft-edge"),
+    home(".config", "microsoft-edge-beta"),
+    home(".config", "microsoft-edge-dev"),
     home(".config", "BraveSoftware", "Brave-Browser"),
+    // Flatpak installs keep each browser's whole home under its application id.
+    home(".var", "app", "org.mozilla.firefox"),
+    home(".var", "app", "com.google.Chrome"),
+    home(".var", "app", "org.chromium.Chromium"),
+    home(".var", "app", "com.microsoft.Edge"),
+    home(".var", "app", "com.brave.Browser"),
   ],
   darwin: [
     CONFIG,
@@ -91,8 +108,12 @@ export const PROTECTED: Readonly<Record<PathPlatform, readonly ProtectedEntry[]>
     // Browser profiles under Application Support.
     home("Library", "Application Support", "Firefox"),
     home("Library", "Application Support", "Google", "Chrome"),
+    home("Library", "Application Support", "Google", "Chrome Beta"),
+    home("Library", "Application Support", "Google", "Chrome Canary"),
     home("Library", "Application Support", "Chromium"),
     home("Library", "Application Support", "Microsoft Edge"),
+    home("Library", "Application Support", "Microsoft Edge Beta"),
+    home("Library", "Application Support", "Microsoft Edge Dev"),
     home("Library", "Application Support", "BraveSoftware", "Brave-Browser"),
   ],
   win32: [
@@ -101,12 +122,18 @@ export const PROTECTED: Readonly<Record<PathPlatform, readonly ProtectedEntry[]>
     home(".aws"),
     appData("Microsoft", "Protect"),
     appData("Microsoft", "Crypto"),
+    appData("Microsoft", "Credentials"),
     localAppData("Microsoft", "Credentials"),
     // Browser profiles: the Chromium family's `User Data` trees, and Firefox's
     // profiles, which live under roaming application data instead.
     localAppData("Google", "Chrome", "User Data"),
+    localAppData("Google", "Chrome Beta", "User Data"),
+    // Canary installs side by side as "Chrome SxS".
+    localAppData("Google", "Chrome SxS", "User Data"),
     localAppData("Chromium", "User Data"),
     localAppData("Microsoft", "Edge", "User Data"),
+    localAppData("Microsoft", "Edge Beta", "User Data"),
+    localAppData("Microsoft", "Edge Dev", "User Data"),
     localAppData("BraveSoftware", "Brave-Browser", "User Data"),
     appData("Mozilla", "Firefox"),
   ],
