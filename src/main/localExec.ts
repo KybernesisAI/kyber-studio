@@ -4,7 +4,7 @@ import { spawn } from "node:child_process";
 import { killTree, shellInvocation } from "./platformShell";
 import { type Stats, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { hostname, platform } from "node:os";
-import { dirname, isAbsolute, join } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import {
   type GrantKind,
   type PathGrant,
@@ -712,13 +712,33 @@ function runCommand(
   });
 }
 
+/**
+ * How a path the executors reached is reported back to the agent.
+ *
+ * The executors act on `scope.target`, the path resolved at call time with
+ * links followed, because that is what the grant was checked against. What
+ * they report stays in the agent's own terms: the path it sent, made absolute
+ * as it was before KYB-721, with anything reached beneath it joined on. So a
+ * request through a link inside a grant is answered with paths under the link,
+ * not with where the link points, which the agent never sent (what a response
+ * may echo at all is lane C on KYB-596, not this ticket).
+ */
+function reportedAs(payload: Record<string, unknown>, scope: PathScope): (reached: string) => string {
+  const sent = resolve(String(payload.path ?? ""));
+  return (reached) => {
+    const rest = relative(scope.target, reached);
+    return rest === "" ? sent : join(sent, rest);
+  };
+}
+
 function readLocalFile(payload: Record<string, unknown>, scope: PathScope): unknown {
-  const path = scope.target;
+  const real = scope.target;
+  const path = reportedAs(payload, scope)(real);
   const maxBytes = Number(payload.maxBytes ?? 500_000);
-  if (!existsSync(path)) throw new Error(`No such file: ${path}`);
-  const stat = statSync(path);
+  if (!existsSync(real)) throw new Error(`No such file: ${path}`);
+  const stat = statSync(real);
   if (stat.isDirectory()) throw new Error(`${path} is a directory — use local_list.`);
-  const buf = readFileSync(path);
+  const buf = readFileSync(real);
   const truncated = buf.length > maxBytes;
   const text = buf.subarray(0, maxBytes).toString("utf8");
 
@@ -753,15 +773,16 @@ function readLocalFile(payload: Record<string, unknown>, scope: PathScope): unkn
  * wrong-occurrence replacement are both worse than an error the model can fix.
  */
 function editLocalFile(payload: Record<string, unknown>, scope: PathScope): unknown {
-  const path = scope.target;
+  const real = scope.target;
+  const path = reportedAs(payload, scope)(real);
   const oldString = String(payload.oldString ?? "");
   const newString = String(payload.newString ?? "");
   const replaceAll = Boolean(payload.replaceAll);
 
-  if (!existsSync(path)) throw new Error(`No such file: ${path}`);
+  if (!existsSync(real)) throw new Error(`No such file: ${path}`);
   if (!oldString) throw new Error("oldString is required — use local_write to create a file.");
 
-  const before = readFileSync(path, "utf8");
+  const before = readFileSync(real, "utf8");
   const occurrences = before.split(oldString).length - 1;
   if (occurrences === 0) {
     throw new Error(
@@ -775,7 +796,7 @@ function editLocalFile(payload: Record<string, unknown>, scope: PathScope): unkn
   }
 
   const after = replaceAll ? before.split(oldString).join(newString) : before.replace(oldString, newString);
-  writeFileSync(path, after, "utf8");
+  writeFileSync(real, after, "utf8");
   return { path, replaced: replaceAll ? occurrences : 1, bytes: Buffer.byteLength(after) };
 }
 
@@ -824,11 +845,12 @@ function walkEntry(display: string, realParent: string, name: string):
  */
 function searchLocal(payload: Record<string, unknown>, scope: PathScope): unknown {
   const root = scope.target;
+  const shown = reportedAs(payload, scope);
   const pattern = String(payload.pattern ?? "");
   const glob = payload.glob ? String(payload.glob) : null;
   const maxResults = Math.min(Number(payload.maxResults ?? 60), 200);
   if (!pattern) throw new Error("pattern is required");
-  if (!existsSync(root)) throw new Error(`No such directory: ${root}`);
+  if (!existsSync(root)) throw new Error(`No such directory: ${shown(root)}`);
 
   let re: RegExp;
   try {
@@ -876,20 +898,21 @@ function searchLocal(payload: Record<string, unknown>, scope: PathScope): unknow
       const lines = text.split("\n");
       for (let i = 0; i < lines.length && hits.length < maxResults; i++) {
         const line = lines[i] ?? "";
-        if (re.test(line)) hits.push({ path: full, line: i + 1, text: line.trim().slice(0, 240) });
+        if (re.test(line)) hits.push({ path: shown(full), line: i + 1, text: line.trim().slice(0, 240) });
       }
     }
   };
   walk(root, root);
-  return { root, pattern, count: hits.length, truncated: hits.length >= maxResults, hits };
+  return { root: shown(root), pattern, count: hits.length, truncated: hits.length >= maxResults, hits };
 }
 
 function writeLocalFile(payload: Record<string, unknown>, scope: PathScope): unknown {
-  const path = scope.target;
+  const real = scope.target;
+  const path = reportedAs(payload, scope)(real);
   const content = String(payload.content ?? "");
-  mkdirSync(dirname(path), { recursive: true });
-  const existed = existsSync(path);
-  writeFileSync(path, content, "utf8");
+  mkdirSync(dirname(real), { recursive: true });
+  const existed = existsSync(real);
+  writeFileSync(real, content, "utf8");
   return { path, bytes: Buffer.byteLength(content), created: !existed };
 }
 
@@ -902,8 +925,9 @@ function writeLocalFile(payload: Record<string, unknown>, scope: PathScope): unk
  */
 function listLocalDir(payload: Record<string, unknown>, scope: PathScope): unknown {
   const root = scope.target;
+  const shown = reportedAs(payload, scope);
   const depth = Math.min(Number(payload.depth ?? 1), 3);
-  if (!existsSync(root)) throw new Error(`No such directory: ${root}`);
+  if (!existsSync(root)) throw new Error(`No such directory: ${shown(root)}`);
 
   // Directories an agent almost never wants and which would swamp the reply.
   const skip = new Set([".git", "node_modules", ".next", "dist", "out", ".DS_Store"]);
@@ -918,21 +942,21 @@ function listLocalDir(payload: Record<string, unknown>, scope: PathScope): unkno
       if (!entry) continue;
       if (entry.link && (!entry.real || !entry.st || !walkMayEnter(scope, entry.real))) {
         // Named, not followed: where it points is outside what was granted.
-        entries.push({ path: full, type: "symlink" });
+        entries.push({ path: shown(full), type: "symlink" });
         continue;
       }
       const st = entry.st!;
       const real = entry.real!;
       if (st.isDirectory()) {
-        entries.push({ path: full, type: "dir" });
+        entries.push({ path: shown(full), type: "dir" });
         if (walkMayEnter(scope, real)) walk(full, real, level + 1);
       } else {
-        entries.push({ path: full, type: "file", bytes: st.size });
+        entries.push({ path: shown(full), type: "file", bytes: st.size });
       }
     }
   };
   walk(root, root, 1);
-  return { root, count: entries.length, entries };
+  return { root: shown(root), count: entries.length, entries };
 }
 
 /**

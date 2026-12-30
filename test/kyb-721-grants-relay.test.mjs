@@ -194,6 +194,36 @@ test("KYB-721 AC: a walk under Allow once stays inside the target too", async ()
   assert.deepEqual(storedGrants(), [], "Allow once stored a grant");
 });
 
+test("KYB-721: a request through a link inside the grant is answered in the agent's own terms, not with where the link points", async () => {
+  // The executors act on the resolved target, so without care every path in
+  // the reply would be the link's destination, which the agent never sent.
+  const D = fresh("D");
+  const A = join(D, "a");
+  mkdirSync(A);
+  writeFileSync(join(A, "real.txt"), `${MARKER} via link\n`);
+  const LINK = join(D, "link");
+  linkDir(A, LINK);
+  const viaLink = join(LINK, "real.txt");
+  await alwaysAllow(relay.request("list-directory", { path: D }), "list D");
+  await alwaysAllow(relay.request("read-file", { op: "search", path: D, pattern: "nothing-matches-this" }), "search D");
+
+  const list = await servedNoCard(relay.request("list-directory", { path: LINK }), "list D/link");
+  assert.equal(list.root, LINK);
+  assert.deepEqual(list.entries.map((e) => e.path), [viaLink]);
+
+  const read = await servedNoCard(relay.request("read-file", { path: viaLink }), "read D/link/real.txt");
+  assert.equal(read.path, viaLink);
+  assert.match(read.content, new RegExp(MARKER));
+
+  const search = await servedNoCard(relay.request("read-file", { op: "search", path: LINK, pattern: MARKER }), "search D/link");
+  assert.equal(search.root, LINK);
+  assert.deepEqual(search.hits.map((h) => h.path), [viaLink]);
+
+  const { response } = await alwaysAllow(relay.request("write-file", { path: join(LINK, "new.txt"), content: "x" }), "write D/link/new.txt");
+  assert.equal(response.result.path, join(LINK, "new.txt"));
+  assert.ok(existsSync(join(A, "new.txt")), "the write did not land where the link points");
+});
+
 test("KYB-721 AC: a file grant covers the file alone: a sibling in the same folder draws a card", async () => {
   const D = fresh("D");
   writeFileSync(join(D, "F.txt"), "f\n");
