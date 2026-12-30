@@ -287,6 +287,26 @@ export interface LocalAsk {
   action: LocalAction;
   label: string;
   detail: string;
+  /**
+   * For a path effect (KYB-721): the resolved absolute location Always allow
+   * would grant, and whether that is a folder with everything inside it or
+   * one file. Absent for `run-command` and `local-mcp`.
+   */
+  target?: string;
+  kind?: "file" | "dir";
+}
+
+/** The effects decided per location rather than per effect (KYB-721). Must match PATH_ACTIONS in main/localExec.ts. */
+export type LocalPathAction = "read-file" | "write-file" | "list-directory";
+
+/** One standing location grant, as Settings lists it (KYB-721). */
+export interface LocalGrantView {
+  action: LocalPathAction;
+  /** The resolved absolute location. */
+  path: string;
+  kind: "file" | "dir";
+  /** On or inside a protected location, which only a grant naming it reaches. */
+  protected: boolean;
 }
 
 /**
@@ -568,6 +588,10 @@ export interface StudioApi {
   onLocalDone(handler: (payload: { id: string }) => void): () => void;
   localAnswer(input: { id: string; allow: boolean; remember: boolean }): Promise<void>;
   localPermissions(): Promise<Record<LocalAction, LocalPermission>>;
+  /** Every location grant for the three path effects (KYB-721). */
+  localGrants(): Promise<LocalGrantView[]>;
+  /** Revoke one location grant; answers with the grants that remain. */
+  revokeLocalGrant(input: { action: LocalPathAction; path: string }): Promise<LocalGrantView[]>;
 
   /** This person's threads from the control-plane directory, newest first. */
   listSessions(agent?: string): Promise<IndexedSession[]>;

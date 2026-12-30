@@ -17,7 +17,7 @@ import { join } from "node:path";
  * server process started.
  *
  * Mocked, and nothing else:
- *  - `electron`, for `app.getPath` (a temporary userData folder) and a
+ *  - `electron`, for `app.getPath` and a
  *    `safeStorage` that seals as `ENC(plain)`, as the other main-process tests
  *    do. With `ipc: true`, also what `registerIpc` needs, and the handlers it
  *    registers are kept for the caller.
@@ -42,6 +42,13 @@ import { join } from "node:path";
  * `serverStatus(id).running`, which is true the moment a spawn has happened.
  * The marker stays as the positive control, where the server should start,
  * and as proof of what it was started with.
+ *
+ * `app.getPath("userData")` is `userData`, a folder inside `dir`, and every
+ * other name (home included) is `dir` itself. Kept apart since KYB-721:
+ * Studio's configuration folder is refused to every path effect, and tests
+ * use `dir` as the place an agent reads, writes and lists. As on a real
+ * machine (`~/.config/kyber-studio` inside `~`), the configuration folder is
+ * inside the home folder.
  *
  * Call it once per file, before anything imports a main-process module, and
  * import anything that must see the mocks dynamically afterwards.
@@ -77,6 +84,8 @@ export async function relayHarness({ ipc = false } = {}) {
   // Resolved: on macOS the temp folder is under /var, a link to /private/var,
   // and a server started there reports the resolved path as its working folder.
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "kyb-706-")));
+  const userData = join(dir, "kyber-studio-config");
+  mkdirSync(userData);
   const handlers = new Map();
 
   const safeStorage = {
@@ -91,7 +100,7 @@ export async function relayHarness({ ipc = false } = {}) {
   };
   mock.module("electron", {
     exports: {
-      app: { getPath: () => dir, on: () => {}, whenReady: async () => {} },
+      app: { getPath: (name) => (name === "userData" ? userData : dir), on: () => {}, whenReady: async () => {} },
       shell: { openExternal: async () => {} },
       safeStorage,
       ...(ipc
@@ -215,8 +224,8 @@ export async function relayHarness({ ipc = false } = {}) {
     env: { KYB706_SECRET: sealed("DISTINCT_SECRET_706") },
     ...over,
   });
-  const configPath = join(dir, "local-mcp.json");
-  const permsPath = join(dir, "local-permissions.json");
+  const configPath = join(userData, "local-mcp.json");
+  const permsPath = join(userData, "local-permissions.json");
   const givenStored = (servers) => writeFileSync(configPath, JSON.stringify({ servers }, null, 2), "utf8");
   givenStored([storedServer()]);
 
@@ -301,6 +310,7 @@ export async function relayHarness({ ipc = false } = {}) {
 
   return {
     dir,
+    userData,
     SERVER_ID,
     configPath,
     permsPath,

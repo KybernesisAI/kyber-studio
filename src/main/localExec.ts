@@ -2,9 +2,19 @@ import { callServer, listServers } from "./localMcp";
 import { writeAtomic } from "./atomicWrite";
 import { spawn } from "node:child_process";
 import { killTree, shellInvocation } from "./platformShell";
-import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { type Stats, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { hostname, platform } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
+import {
+  type GrantKind,
+  type PathGrant,
+  coveredByAny,
+  covers,
+  inNeverGrantable,
+  isWithin,
+  resolveAtCallTime,
+} from "./pathScope";
+import { type ProtectedPath, pathPlatform, protectedPaths } from "./protectedPaths";
 import * as electron from "electron";
 import { app, type WebContents } from "electron";
 import { activeSession, authHeaders, deviceId, issuer } from "./controlPlane";
@@ -19,6 +29,11 @@ import { activeSession, authHeaders, deviceId, issuer } from "./controlPlane";
  * Permission is enforced on THIS side, per effect rather than per tool. Two
  * different tools that both read a file out both request `read-file`, so an
  * agent cannot reach an approved effect through an unapproved name.
+ *
+ * For the three effects that name a location (`PATH_ACTIONS`), a standing
+ * approval is a GRANT on one resolved location, not on the effect (KYB-721):
+ * a folder and everything beneath it except protected locations, or one file.
+ * See `authorizeRequest`, ./pathScope and ./protectedPaths.
  *
  * Known deviation from the reference design: exec runs in this process rather
  * than a separate supervised daemon. Commands are still spawned as children, so
@@ -65,19 +80,47 @@ function permsPath(): string {
   return join(app.getPath("userData"), "local-permissions.json");
 }
 
+/**
+ * The effects whose every operation names a filesystem location in
+ * `payload.path`. Each is decided per location by grants (KYB-721), and has
+ * no effect-wide Always: its row is Ask or Never.
+ */
+export const PATH_ACTIONS = ["read-file", "write-file", "list-directory"] as const;
+export type PathAction = (typeof PATH_ACTIONS)[number];
+
+export function isPathAction(value: unknown): value is PathAction {
+  return typeof value === "string" && (PATH_ACTIONS as readonly string[]).includes(value);
+}
+
+/** One standing approval: an effect on a resolved location (KYB-721). */
+export interface LocalGrant extends PathGrant {
+  action: PathAction;
+}
+
 export function readPermissions(): Record<LocalAction, LocalPermission> {
   const base = Object.fromEntries(LOCAL_ACTIONS.map((a) => [a, DEFAULT_PERMISSION])) as Record<
     LocalAction,
     LocalPermission
   >;
-  try {
-    const raw = JSON.parse(readFileSync(permsPath(), "utf8")) as Record<string, string>;
-    for (const a of LOCAL_ACTIONS) {
-      const v = raw[a];
-      if (v === "always" || v === "ask" || v === "never") base[a] = v;
+  const raw = readRaw();
+  for (const a of LOCAL_ACTIONS) {
+    const v = raw[a];
+    if (v === "always" || v === "ask" || v === "never") base[a] = v;
+  }
+  // KYB-721, decision 2: an effect-wide Always for a path effect is the
+  // untargeted grant that authorises nothing now. It reads as Ask, and the
+  // file is rewritten so Settings and the file agree.
+  const legacy = PATH_ACTIONS.filter((a) => base[a] === "always");
+  if (legacy.length) {
+    for (const a of legacy) base[a] = "ask";
+    const next: Record<string, unknown> = { ...raw };
+    for (const a of legacy) next[a] = "ask";
+    try {
+      writeAtomic(permsPath(), JSON.stringify(next, null, 2), { mode: 0o600 });
+    } catch (error) {
+      // Still Ask for this read; the next read tries the rewrite again.
+      console.error(`[local] could not rewrite a legacy always: ${error instanceof Error ? error.message : String(error)}`);
     }
-  } catch {
-    /* defaults */
   }
   return base;
 }
@@ -106,6 +149,11 @@ export function refusedByLocalServicesRow(action: LocalAction): boolean {
 }
 
 export function setPermission(action: LocalAction, value: LocalPermission): void {
+  // KYB-721: a path effect has no effect-wide Always. Its standing approvals
+  // are grants on locations, made from a card that named one (`addGrant`).
+  if (isPathAction(action) && value === "always") {
+    throw new Error(`Refused: ${action} has no effect-wide Always; approve a location on its card instead.`);
+  }
   const next = { ...readPermissions(), [action]: value };
   // Atomic: this is a read-modify-write over readRaw(), which answers a torn
   // file with {} — so a non-atomic write here does not merely lose a decision,
@@ -125,9 +173,10 @@ export function setPermission(action: LocalAction, value: LocalPermission): void
  * Kept in the same file under an "mcp:" prefix so there is one place a user's
  * decisions live, and one file to delete to start over.
  */
-function readRaw(): Record<string, string> {
+function readRaw(): Record<string, unknown> {
   try {
-    return JSON.parse(readFileSync(permsPath(), "utf8")) as Record<string, string>;
+    const parsed: unknown = JSON.parse(readFileSync(permsPath(), "utf8"));
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : {};
   } catch {
     return {};
   }
@@ -193,6 +242,109 @@ export function clearServerPermissions(serverIds: readonly string[]): void {
   if (changed) writeAtomic(permsPath(), JSON.stringify(raw, null, 2), { mode: 0o600 });
 }
 
+// ── location grants (KYB-721) ───────────────────────────────────────────────
+
+/**
+ * The protected locations on this machine now, from this machine's folders.
+ *
+ * Each is listed as built and as resolved (`resolveAtCallTime`), because a
+ * target is compared in its resolved form: if `~/.ssh` is a link into
+ * `~/dotfiles`, the key a request reaches resolves under `~/dotfiles`, and
+ * only the resolved entry catches it.
+ */
+export function protectedNow(): ProtectedPath[] {
+  const home = app.getPath("home");
+  const list = protectedPaths(process.platform, {
+    home,
+    appData: app.getPath("appData"),
+    // Electron has no name for it; Windows always sets the variable.
+    localAppData: process.env.LOCALAPPDATA || join(home, "AppData", "Local"),
+    userData: app.getPath("userData"),
+  });
+  const out: ProtectedPath[] = [];
+  for (const entry of list) {
+    out.push(entry);
+    try {
+      const resolved = resolveAtCallTime(entry.path);
+      if (resolved !== entry.path) out.push({ path: resolved, neverByName: entry.neverByName });
+    } catch {
+      /* the built form still stands */
+    }
+  }
+  return out;
+}
+
+function isGrant(value: unknown): value is LocalGrant {
+  if (!value || typeof value !== "object") return false;
+  const g = value as Record<string, unknown>;
+  return (
+    isPathAction(g.action) &&
+    typeof g.path === "string" &&
+    g.path !== "" &&
+    isAbsolute(g.path) &&
+    (g.kind === "file" || g.kind === "dir")
+  );
+}
+
+/**
+ * Every stored location grant. Anything malformed is skipped, never widened:
+ * an entry with no path, a relative path or an unknown kind authorises nothing.
+ */
+export function readGrants(): LocalGrant[] {
+  const stored = readRaw().grants;
+  if (!Array.isArray(stored)) return [];
+  return stored.filter(isGrant).map(({ action, path, kind }) => ({ action, path, kind }));
+}
+
+function writeGrants(grants: readonly LocalGrant[]): void {
+  writeAtomic(permsPath(), JSON.stringify({ ...readRaw(), grants }, null, 2), { mode: 0o600 });
+}
+
+/**
+ * Record Always allow on a location for one effect.
+ *
+ * `path` must be the resolved absolute target the card named. A card that
+ * named no target cannot produce a grant (lane G.5), and nothing inside
+ * Studio's configuration folder is grantable, by name or otherwise; both are
+ * refused here as well as before any card, so no caller can get around it.
+ *
+ * Granting a folder replaces the grants of the same effect it now covers,
+ * which never includes a grant on a protected location the folder is not
+ * itself inside (`covers` does not reach one), so those are kept.
+ */
+export function addGrant(action: PathAction, path: string, kind: GrantKind): void {
+  if (!isPathAction(action)) throw new Error("Refused: not a path effect.");
+  if (typeof path !== "string" || path === "" || !isAbsolute(path)) {
+    throw new Error("Refused: a grant needs a resolved location.");
+  }
+  if (kind !== "file" && kind !== "dir") throw new Error("Refused: a grant is on a file or a folder.");
+  const platform = process.platform;
+  const protectedList = protectedNow();
+  if (inNeverGrantable(path, protectedList, platform)) {
+    throw new Error("Refused: Studio's own settings are never granted.");
+  }
+  const grant: LocalGrant = { action, path, kind };
+  const kept = readGrants().filter((g) => {
+    if (g.action !== action) return true;
+    if (g.path === path && g.kind === kind) return false;
+    return !(kind === "dir" && covers(grant, g.path, protectedList, platform));
+  });
+  writeGrants([...kept, grant]);
+}
+
+/** Remove one grant. Takes effect on the next request, which re-reads the file. */
+export function revokeGrant(action: string, path: string): void {
+  const grants = readGrants();
+  const kept = grants.filter((g) => !(g.action === action && g.path === path));
+  if (kept.length !== grants.length) writeGrants(kept);
+}
+
+/** Whether a stored grant is on or inside a protected location, for Settings to say so. */
+export function grantIsProtected(grant: PathGrant): boolean {
+  const platform = process.platform;
+  return protectedNow().some((p) => isWithin(grant.path, p.path, platform));
+}
+
 // ── the ask flow ────────────────────────────────────────────────────────────
 
 interface PendingAsk {
@@ -211,15 +363,180 @@ export function answerAsk(id: string, allow: boolean, remember: boolean): void {
 }
 
 /**
+ * What one request was authorised to touch, for the executors (KYB-721).
+ *
+ * `target` is the resolved location the decision was made on, and the
+ * executor acts on that rather than resolving the agent's path again. A walk
+ * (`listLocalDir`, `searchLocal`) enters only what `grants` cover: the grants
+ * of this effect that were standing when the request was decided, plus, for a
+ * card answered Allow, the target itself.
+ */
+export interface PathScope {
+  action: PathAction;
+  target: string;
+  kind: GrantKind;
+  grants: PathGrant[];
+  protectedList: ProtectedPath[];
+  platform: string;
+}
+
+/** The outcome of deciding one request: run it (within a scope, for a path effect), refuse it, or answer it as an error. */
+export type Authorization =
+  | { outcome: "allow"; scope?: PathScope }
+  | { outcome: "deny" }
+  | { outcome: "error"; message: string };
+
+type LocalRequest = { id: string; agent: string; action: LocalAction; payload: Record<string, unknown> };
+
+/**
+ * How an operation is named in an error sent to the agent: the effect, and the
+ * op where one effect has two (`read-file (search)`, `write-file (edit)`).
+ */
+function operationName(action: LocalAction, payload: Record<string, unknown> | undefined): string {
+  const op = payload?.op;
+  return action === "read-file" && op === "search"
+    ? "read-file (search)"
+    : action === "write-file" && op === "edit"
+      ? "write-file (edit)"
+      : action;
+}
+
+/**
+ * Why a request inside Studio's own configuration folder is refused (lane I.2).
+ *
+ * An error, not a refusal by the person: nobody was asked, and nobody can say
+ * yes, since the folder holds the record of what agents may do. Names no
+ * location, as it goes to a remote agent as it stands (`relayErrorPayload`).
+ */
+export function configRefusal(action: LocalAction, payload: Record<string, unknown> | undefined): string {
+  return `${operationName(action, payload)} refused: that location holds Studio's own settings, which agents can never reach.`;
+}
+
+/**
+ * Whether a target is a folder or a file, for the grant a card would make.
+ * A location that does not exist yet is what the request would make of it: a
+ * folder to list or search, otherwise a file to read or create.
+ */
+function kindOf(action: PathAction, payload: Record<string, unknown>, target: string): GrantKind {
+  try {
+    return statSync(target).isDirectory() ? "dir" : "file";
+  } catch {
+    return action === "list-directory" || (action === "read-file" && payload.op === "search") ? "dir" : "file";
+  }
+}
+
+/**
+ * Decide one request for a path effect (KYB-721, lanes G and I).
+ *
+ * In order: a request naming no location is an error (lane G.5, independent
+ * of the relay's own check); a target inside Studio's configuration folder is
+ * an error, whatever the grants or the row say (lane I.2); the row at Never
+ * refuses; a grant of this effect covering the resolved target allows with no
+ * card; otherwise the card. The target is resolved here, on every request
+ * (`resolveAtCallTime`), so a link made after a grant is judged by where it
+ * points now.
+ *
+ * On the card: Always allow records a grant on the resolved target, Allow once
+ * serves this request only, and Never is effect-wide, as the card says
+ * (decision 3).
+ */
+async function authorizePath(sender: WebContents | null, request: LocalRequest & { action: PathAction }): Promise<Authorization> {
+  const { action, payload } = request;
+  const missing = missingPathRefusal(action, payload);
+  if (missing) return { outcome: "error", message: missing };
+  const platform = process.platform;
+  const protectedList = protectedNow();
+  let target: string;
+  try {
+    target = resolveAtCallTime(String(payload.path));
+  } catch (error) {
+    // A link loop: no location to decide on, so nothing to ask about.
+    return { outcome: "error", message: `${operationName(action, payload)} failed: ${error instanceof Error ? error.message : String(error)}` };
+  }
+  if (inNeverGrantable(target, protectedList, platform)) {
+    return { outcome: "error", message: configRefusal(action, payload) };
+  }
+  if (readPermissions()[action] === "never") return { outcome: "deny" };
+  const kind = kindOf(action, payload, target);
+  const grants: PathGrant[] = readGrants()
+    .filter((g) => g.action === action)
+    .map(({ path, kind }) => ({ path, kind }));
+  const scope = (extra: PathGrant[] = []): PathScope => ({
+    action,
+    target,
+    kind,
+    grants: [...grants, ...extra],
+    protectedList,
+    platform,
+  });
+  if (coveredByAny(grants, target, protectedList, platform)) return { outcome: "allow", scope: scope() };
+
+  if (!sender || sender.isDestroyed()) return { outcome: "deny" };
+  sender.send("studio:local-ask", {
+    id: request.id,
+    agent: request.agent,
+    action,
+    label: actionLabel(action),
+    detail: describe(action, payload),
+    target,
+    kind,
+  });
+  const decision = await waitForAnswer(request.id);
+  if (decision.remember) {
+    rememberDecision(() => {
+      if (decision.allow) addGrant(action, target, kind);
+      else setPermission(action, "never");
+    });
+  }
+  if (!decision.allow) return { outcome: "deny" };
+  // Served within the target itself whether or not the grant was saved.
+  return { outcome: "allow", scope: scope([{ path: target, kind }]) };
+}
+
+/** The person's answer to the card for `id`, or a refusal after two minutes unanswered. */
+function waitForAnswer(id: string): Promise<{ allow: boolean; remember: boolean }> {
+  return new Promise<{ allow: boolean; remember: boolean }>((res) => {
+    // An unanswered card must not hold the agent forever. Two minutes matches
+    // the relay's own patience, after which it reports a timeout the user can act on.
+    // The timer is kept on the entry and cleared when answered: left running, it
+    // outlived its own card and could auto-deny a LATER ask that reused the id.
+    const timer = setTimeout(() => {
+      if (asks.has(id)) {
+        asks.delete(id);
+        res({ allow: false, remember: false });
+      }
+    }, 120_000);
+    asks.set(id, { resolve: res, timer });
+  });
+}
+
+/**
+ * Decide one request: what it may touch, a refusal, or an error.
+ *
+ * The three path effects are decided per location (`authorizePath`);
+ * `run-command` and `local-mcp` by their standing setting or a card, as
+ * before KYB-721.
+ */
+export async function authorizeRequest(sender: WebContents | null, request: LocalRequest): Promise<Authorization> {
+  if (isPathAction(request.action)) {
+    return authorizePath(sender, request as LocalRequest & { action: PathAction });
+  }
+  return (await authorizeEffect(sender, request)) ? { outcome: "allow" } : { outcome: "deny" };
+}
+
+/**
  * Decide whether one request may run: a standing setting, or a card the person answers.
  *
  * Exported so a test can drive the real card flow end to end — including a
  * remembered answer whose save fails (KYB-621) — without standing up the relay.
+ * A path effect's error (`authorizeRequest`) is not an allow, so it is false here.
  */
-export async function authorize(
-  sender: WebContents | null,
-  request: { id: string; agent: string; action: LocalAction; payload: Record<string, unknown> },
-): Promise<boolean> {
+export async function authorize(sender: WebContents | null, request: LocalRequest): Promise<boolean> {
+  return (await authorizeRequest(sender, request)).outcome === "allow";
+}
+
+/** `run-command` and `local-mcp`: a standing setting, or a card. Unchanged by KYB-721. */
+async function authorizeEffect(sender: WebContents | null, request: LocalRequest): Promise<boolean> {
   const server =
     request.action === "local-mcp" ? String(request.payload?.server ?? "") : "";
   // KYB-710. Checked here as well as in the relay handler, so a direct caller
@@ -247,19 +564,7 @@ export async function authorize(
     detail: describe(request.action, request.payload),
   });
 
-  const decision = await new Promise<{ allow: boolean; remember: boolean }>((res) => {
-    // An unanswered card must not hold the agent forever. Two minutes matches
-    // the relay's own patience, after which it reports a timeout the user can act on.
-    // The timer is kept on the entry and cleared when answered: left running, it
-    // outlived its own card and could auto-deny a LATER ask that reused the id.
-    const timer = setTimeout(() => {
-      if (asks.has(request.id)) {
-        asks.delete(request.id);
-        res({ allow: false, remember: false });
-      }
-    }, 120_000);
-    asks.set(request.id, { resolve: res, timer });
-  });
+  const decision = await waitForAnswer(request.id);
 
   // Remembered against whatever was actually asked about.
   if (decision.remember) {
@@ -407,8 +712,8 @@ function runCommand(
   });
 }
 
-function readLocalFile(payload: Record<string, unknown>): unknown {
-  const path = resolve(String(payload.path ?? ""));
+function readLocalFile(payload: Record<string, unknown>, scope: PathScope): unknown {
+  const path = scope.target;
   const maxBytes = Number(payload.maxBytes ?? 500_000);
   if (!existsSync(path)) throw new Error(`No such file: ${path}`);
   const stat = statSync(path);
@@ -447,8 +752,8 @@ function readLocalFile(payload: Record<string, unknown>): unknown {
  * Refuses when the target is absent or ambiguous, because a silent no-op and a
  * wrong-occurrence replacement are both worse than an error the model can fix.
  */
-function editLocalFile(payload: Record<string, unknown>): unknown {
-  const path = resolve(String(payload.path ?? ""));
+function editLocalFile(payload: Record<string, unknown>, scope: PathScope): unknown {
+  const path = scope.target;
   const oldString = String(payload.oldString ?? "");
   const newString = String(payload.newString ?? "");
   const replaceAll = Boolean(payload.replaceAll);
@@ -474,9 +779,51 @@ function editLocalFile(payload: Record<string, unknown>): unknown {
   return { path, replaced: replaceAll ? occurrences : 1, bytes: Buffer.byteLength(after) };
 }
 
-/** Search file contents under a directory. Declares the read-file effect. */
-function searchLocal(payload: Record<string, unknown>): unknown {
-  const root = resolve(String(payload.path ?? ""));
+/**
+ * Whether a walk may enter (or read) the location `real`, already resolved:
+ * only what the authorising scope covers (KYB-721, lane G.4). A protected
+ * folder inside a granted one is not covered unless a grant names it, and a
+ * link is entered only where it resolves to somewhere covered.
+ */
+function walkMayEnter(scope: PathScope, real: string): boolean {
+  return coveredByAny(scope.grants, real, scope.protectedList, scope.platform);
+}
+
+/**
+ * One entry a walk reached, by `lstat`, so a symbolic link is seen as a link
+ * and not silently followed. For a link, `real` is where it resolves now, or
+ * null when it cannot be resolved (dangling, or a loop).
+ */
+function walkEntry(display: string, realParent: string, name: string):
+  | { link: false; real: string; st: Stats }
+  | { link: true; real: string | null; st: Stats | null }
+  | null {
+  let lst;
+  try {
+    lst = lstatSync(display);
+  } catch {
+    return null;
+  }
+  if (!lst.isSymbolicLink()) return { link: false, real: join(realParent, name), st: lst };
+  try {
+    return { link: true, real: realpathSync.native(display), st: statSync(display) };
+  } catch {
+    return { link: true, real: null, st: null };
+  }
+}
+
+/**
+ * Search file contents under a directory. Declares the read-file effect.
+ *
+ * Walks inside the scope only (`walkMayEnter`): before KYB-721 it walked with
+ * `statSync`, which follows links, and read every file it reached, so a
+ * search under a home-folder grant returned lines from `~/.ssh`, and a link
+ * inside the folder carried it anywhere on the machine. Each folder is
+ * entered once, by its resolved path, so a link back to an ancestor cannot
+ * loop.
+ */
+function searchLocal(payload: Record<string, unknown>, scope: PathScope): unknown {
+  const root = scope.target;
   const pattern = String(payload.pattern ?? "");
   const glob = payload.glob ? String(payload.glob) : null;
   const maxResults = Math.min(Number(payload.maxResults ?? 60), 200);
@@ -492,9 +839,12 @@ function searchLocal(payload: Record<string, unknown>): unknown {
 
   const skip = new Set([".git", "node_modules", ".next", "dist", "out", "build", ".cache"]);
   const hits: { path: string; line: number; text: string }[] = [];
+  const visited = new Set<string>();
 
-  const walk = (dir: string): void => {
+  const walk = (dir: string, realDir: string): void => {
     if (hits.length >= maxResults) return;
+    if (visited.has(realDir)) return;
+    visited.add(realDir);
     let names: string[];
     try {
       names = readdirSync(dir);
@@ -505,14 +855,12 @@ function searchLocal(payload: Record<string, unknown>): unknown {
       if (hits.length >= maxResults) return;
       if (skip.has(name)) continue;
       const full = join(dir, name);
-      let st;
-      try {
-        st = statSync(full);
-      } catch {
-        continue;
-      }
+      const entry = walkEntry(full, realDir, name);
+      if (!entry || !entry.st || !entry.real) continue;
+      if (!walkMayEnter(scope, entry.real)) continue;
+      const st = entry.st;
       if (st.isDirectory()) {
-        walk(full);
+        walk(full, entry.real);
         continue;
       }
       if (glob && !name.endsWith(glob.replace(/^\*/, ""))) continue;
@@ -520,7 +868,7 @@ function searchLocal(payload: Record<string, unknown>): unknown {
       if (st.size > 2_000_000) continue;
       let text: string;
       try {
-        text = readFileSync(full, "utf8");
+        text = readFileSync(entry.real, "utf8");
       } catch {
         continue;
       }
@@ -532,12 +880,12 @@ function searchLocal(payload: Record<string, unknown>): unknown {
       }
     }
   };
-  walk(root);
+  walk(root, root);
   return { root, pattern, count: hits.length, truncated: hits.length >= maxResults, hits };
 }
 
-function writeLocalFile(payload: Record<string, unknown>): unknown {
-  const path = resolve(String(payload.path ?? ""));
+function writeLocalFile(payload: Record<string, unknown>, scope: PathScope): unknown {
+  const path = scope.target;
   const content = String(payload.content ?? "");
   mkdirSync(dirname(path), { recursive: true });
   const existed = existsSync(path);
@@ -545,47 +893,92 @@ function writeLocalFile(payload: Record<string, unknown>): unknown {
   return { path, bytes: Buffer.byteLength(content), created: !existed };
 }
 
-function listLocalDir(payload: Record<string, unknown>): unknown {
-  const root = resolve(String(payload.path ?? ""));
+/**
+ * List a folder, to `depth` levels. Declares the list-directory effect.
+ *
+ * Inside the scope only, as `searchLocal`: a link is listed as a link and
+ * followed only where it resolves to somewhere covered, and a protected
+ * folder is listed by name but not entered unless a grant names it.
+ */
+function listLocalDir(payload: Record<string, unknown>, scope: PathScope): unknown {
+  const root = scope.target;
   const depth = Math.min(Number(payload.depth ?? 1), 3);
   if (!existsSync(root)) throw new Error(`No such directory: ${root}`);
 
   // Directories an agent almost never wants and which would swamp the reply.
   const skip = new Set([".git", "node_modules", ".next", "dist", "out", ".DS_Store"]);
-  const entries: { path: string; type: "file" | "dir"; bytes?: number }[] = [];
+  const entries: { path: string; type: "file" | "dir" | "symlink"; bytes?: number }[] = [];
 
-  const walk = (dir: string, level: number): void => {
+  const walk = (dir: string, realDir: string, level: number): void => {
     if (level > depth || entries.length > 800) return;
     for (const name of readdirSync(dir)) {
       if (skip.has(name)) continue;
       const full = join(dir, name);
-      let st;
-      try {
-        st = statSync(full);
-      } catch {
+      const entry = walkEntry(full, realDir, name);
+      if (!entry) continue;
+      if (entry.link && (!entry.real || !entry.st || !walkMayEnter(scope, entry.real))) {
+        // Named, not followed: where it points is outside what was granted.
+        entries.push({ path: full, type: "symlink" });
         continue;
       }
+      const st = entry.st!;
+      const real = entry.real!;
       if (st.isDirectory()) {
         entries.push({ path: full, type: "dir" });
-        walk(full, level + 1);
+        if (walkMayEnter(scope, real)) walk(full, real, level + 1);
       } else {
         entries.push({ path: full, type: "file", bytes: st.size });
       }
     }
   };
-  walk(root, 1);
+  walk(root, root, 1);
   return { root, count: entries.length, entries };
 }
 
-/** The effects whose every operation names a filesystem location in `payload.path`. */
-const PATH_ACTIONS: readonly LocalAction[] = ["read-file", "write-file", "list-directory"];
+/**
+ * What macOS says when it, not Studio, refuses a location (lane I.5).
+ *
+ * TCC gates `~/Documents`, `~/Desktop`, `~/Downloads` and more for the Studio
+ * application, separately from any Studio grant, and its refusal surfaces as
+ * `EPERM`. Relayed as an error, never as `denied`, which would tell the agent
+ * the person said no.
+ */
+export const MACOS_REFUSAL =
+  "macOS refused Studio access to this location. This is the operating system's refusal, not the person's: " +
+  "to allow it, open System Settings > Privacy & Security > Files and Folders (or Full Disk Access) and turn on KYBER Studio.";
+
+/**
+ * An error from the filesystem as the agent should hear it: on macOS an
+ * `EPERM` is TCC's refusal (`MACOS_REFUSAL`), and anything else is passed on
+ * unchanged. `EACCES` is ordinary file permissions, not TCC, and stays as it is.
+ */
+export function osRefusal(error: unknown, platform: string = process.platform): unknown {
+  const code = (error as { code?: unknown } | null)?.code;
+  if (pathPlatform(platform) === "darwin" && code === "EPERM") return new Error(MACOS_REFUSAL);
+  return error;
+}
+
+/**
+ * The scope for a direct call to `executeLocalAction` with none: the target
+ * itself, as Allow once would serve it, refused inside Studio's configuration
+ * folder as `authorizeRequest` refuses it.
+ */
+function onceScope(action: PathAction, payload: Record<string, unknown>): PathScope {
+  const platform = process.platform;
+  const protectedList = protectedNow();
+  const target = resolveAtCallTime(String(payload.path));
+  if (inNeverGrantable(target, protectedList, platform)) throw new Error(configRefusal(action, payload));
+  const kind = kindOf(action, payload, target);
+  return { action, target, kind, grants: [{ path: target, kind }], protectedList, platform };
+}
 
 /**
  * Why a request that names no location is refused, or `null` when it names one.
  *
  * @remarks
- * KYB-720. Every path-taking executor turns the path into a location with
- * `resolve(String(payload.path ?? ""))`, and `resolve("")` is `process.cwd()`.
+ * KYB-720. Every path-taking request is turned into a location with
+ * `resolveAtCallTime(String(payload.path))`, which starts from `path.resolve`,
+ * and `resolve("")` is `process.cwd()`.
  * For a packaged Studio launched from a desktop menu that is the user's home
  * directory, so an agent sending `"path": ""` was served a place it never
  * named. Absent and empty are refused alike, because `?? ""` makes them the
@@ -599,18 +992,11 @@ const PATH_ACTIONS: readonly LocalAction[] = ["read-file", "write-file", "list-d
  * to a remote agent as it stands (see `relayErrorPayload`).
  */
 export function missingPathRefusal(action: LocalAction, payload: Record<string, unknown> | undefined): string | null {
-  if (!PATH_ACTIONS.includes(action)) return null;
+  if (!isPathAction(action)) return null;
   // The same expression the executors resolve, so nothing that coerces to ""
   // (an array such as `[]`, say) passes here and then resolves to the cwd.
   if (String(payload?.path ?? "") !== "") return null;
-  const op = payload?.op;
-  const named =
-    action === "read-file" && op === "search"
-      ? "read-file (search)"
-      : action === "write-file" && op === "edit"
-        ? "write-file (edit)"
-        : action;
-  return `${named} needs a path; an empty path is not accepted.`;
+  return `${operationName(action, payload)} needs a path; an empty path is not accepted.`;
 }
 
 /**
@@ -627,6 +1013,7 @@ export async function executeLocalAction(
   action: LocalAction,
   payload: Record<string, unknown>,
   onFrame?: (chunk: string) => void,
+  scope?: PathScope,
 ): Promise<unknown> {
   // KYB-720. Before anything reaches the filesystem: an empty path would
   // resolve to Studio's own working directory.
@@ -636,15 +1023,27 @@ export async function executeLocalAction(
   // and writing share the write-file effect on purpose — same consequence for
   // the user's files, so the same consent.
   const op = typeof payload.op === "string" ? payload.op : null;
+  if (isPathAction(action)) {
+    // KYB-721. The location the decision was made on, and the walk's bounds,
+    // come from the authorisation; a direct caller with none is held to the
+    // target itself, as Allow once would be.
+    const s = scope && scope.action === action ? scope : onceScope(action, payload);
+    try {
+      switch (action) {
+        case "read-file":
+          return op === "search" ? searchLocal(payload, s) : readLocalFile(payload, s);
+        case "write-file":
+          return op === "edit" ? editLocalFile(payload, s) : writeLocalFile(payload, s);
+        case "list-directory":
+          return listLocalDir(payload, s);
+      }
+    } catch (error) {
+      throw osRefusal(error);
+    }
+  }
   switch (action) {
     case "run-command":
       return runCommand(payload, onFrame);
-    case "read-file":
-      return op === "search" ? searchLocal(payload) : readLocalFile(payload);
-    case "write-file":
-      return op === "edit" ? editLocalFile(payload) : writeLocalFile(payload);
-    case "list-directory":
-      return listLocalDir(payload);
     case "local-mcp":
       // Discovery is answered from config, without starting anything: an agent
       // asking what exists should not spin up a database connection to find out.
@@ -872,9 +1271,19 @@ export function startLocalExec(): void {
     // local service may be used has not agreed to show which exist.
     const isDiscovery =
       request.action === "local-mcp" && request.payload?.method === "servers/list";
-    const allowed =
-      !refusedByLocalServicesRow(request.action) && (isDiscovery || (await authorize(sender, request)));
-    if (!allowed) {
+    const decision: Authorization = refusedByLocalServicesRow(request.action)
+      ? { outcome: "deny" }
+      : isDiscovery
+        ? { outcome: "allow" }
+        : await authorizeRequest(sender, request);
+    // KYB-721. A request nobody may approve (inside Studio's own settings) is
+    // answered as an error, as KYB-720's refusal is: not a card, not `denied`.
+    if (decision.outcome === "error") {
+      await post("/api/local-exec/responses", { id: request.id, error: decision.message });
+      if (sender && !sender.isDestroyed()) sender.send("studio:local-done", { id: request.id });
+      return;
+    }
+    if (decision.outcome !== "allow") {
       await post("/api/local-exec/responses", { id: request.id, denied: true });
       if (sender && !sender.isDestroyed()) sender.send("studio:local-done", { id: request.id });
       return;
@@ -893,10 +1302,15 @@ export function startLocalExec(): void {
         buffered = "";
         void post("/api/local-exec/frames", { id: request.id, chunk });
       };
-      const result = await executeLocalAction(request.action, request.payload, (chunk) => {
-        buffered += chunk;
-        flush();
-      });
+      const result = await executeLocalAction(
+        request.action,
+        request.payload,
+        (chunk) => {
+          buffered += chunk;
+          flush();
+        },
+        decision.scope,
+      );
       await post("/api/local-exec/responses", { id: request.id, result });
     } catch (e) {
       await post("/api/local-exec/responses", relayErrorPayload(request.id, e));
