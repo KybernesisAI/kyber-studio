@@ -577,6 +577,41 @@ function listLocalDir(payload: Record<string, unknown>): unknown {
   return { root, count: entries.length, entries };
 }
 
+/** The effects whose every operation names a filesystem location in `payload.path`. */
+const PATH_ACTIONS: readonly LocalAction[] = ["read-file", "write-file", "list-directory"];
+
+/**
+ * Why a request that names no location is refused, or `null` when it names one.
+ *
+ * @remarks
+ * KYB-720. Every path-taking executor turns the path into a location with
+ * `resolve(String(payload.path ?? ""))`, and `resolve("")` is `process.cwd()`.
+ * For a packaged Studio launched from a desktop menu that is the user's home
+ * directory, so an agent sending `"path": ""` was served a place it never
+ * named. Absent and empty are refused alike, because `?? ""` makes them the
+ * same input.
+ *
+ * Checked where the relay receives a request, before consent is asked, so no
+ * card is drawn for a request that will be refused; and again at the top of
+ * `executeLocalAction`, so a direct caller is held to it too.
+ *
+ * The message names the effect and the field and never a location: it is sent
+ * to a remote agent as it stands (see `relayErrorPayload`).
+ */
+export function missingPathRefusal(action: LocalAction, payload: Record<string, unknown> | undefined): string | null {
+  if (!PATH_ACTIONS.includes(action)) return null;
+  const path = payload?.path;
+  if (path !== undefined && path !== null && path !== "") return null;
+  const op = payload?.op;
+  const named =
+    action === "read-file" && op === "search"
+      ? "read-file (search)"
+      : action === "write-file" && op === "edit"
+        ? "write-file (edit)"
+        : action;
+  return `${named} needs a path; an empty path is not accepted.`;
+}
+
 /**
  * Run one approved action and answer with what the relay will carry.
  *
@@ -592,6 +627,10 @@ export async function executeLocalAction(
   payload: Record<string, unknown>,
   onFrame?: (chunk: string) => void,
 ): Promise<unknown> {
+  // KYB-720. Before anything reaches the filesystem: an empty path would
+  // resolve to Studio's own working directory.
+  const refusal = missingPathRefusal(action, payload);
+  if (refusal) throw new Error(refusal);
   // `op` narrows WHAT runs; `action` decides what the user consented to. Editing
   // and writing share the write-file effect on purpose — same consequence for
   // the user's files, so the same consent.
@@ -812,6 +851,16 @@ export function startLocalExec(): void {
     }
 
     console.log(`[local] request ${request.action} from ${request.agent}`);
+
+    // KYB-720. A request that names no location is malformed, not refused by
+    // anyone: answered as an error, and before `authorize`, so no card naming
+    // nothing is drawn and a standing Always does not serve it either.
+    const refusal = missingPathRefusal(request.action, request.payload);
+    if (refusal) {
+      await post("/api/local-exec/responses", { id: request.id, error: refusal });
+      if (sender && !sender.isDestroyed()) sender.send("studio:local-done", { id: request.id });
+      return;
+    }
 
     // Asking WHICH servers exist is not using one. It starts nothing, reads
     // nothing, and returns names the user chose themselves — prompting for it
