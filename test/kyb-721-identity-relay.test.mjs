@@ -2,7 +2,7 @@ import { test, before, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import fs, { linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve, sep } from "node:path";
+import { join, parse, resolve, sep } from "node:path";
 import { relayHarness } from "./helpers/relay-harness.mjs";
 
 /**
@@ -46,7 +46,10 @@ beforeEach(() => relay.reset());
 
 const givenPerms = (perms) => writeFileSync(relay.permsPath, JSON.stringify(perms, null, 2), "utf8");
 const viaAlias = (path) => join(ALIAS, path.slice(home.length + 1));
-const ROOT = resolve("/");
+// The root of the drive the stand-in home is on. Not resolve("/"), which is
+// the root of the CURRENT drive: on the Windows runner the checkout is on D:
+// and the temp folder on C:, so a grant there would cover nothing here.
+const ROOT = parse(home).root;
 
 /** Make `realpathSync.native` keep the alias's spelling, as a firmlink or a UNC path does, for one test. */
 function aliasKeepsItsSpelling(t) {
@@ -130,6 +133,20 @@ test("KYB-721 B1: a walk of the alias does not enter .ssh or the configuration f
   const configAlias = viaAlias(relay.userData);
   assert.deepEqual(paths.filter((p) => p.startsWith(sshAlias + sep)), [], "the list entered the aliased .ssh");
   assert.deepEqual(paths.filter((p) => p.startsWith(configAlias + sep)), [], "the list entered the aliased configuration folder");
+});
+
+test("KYB-721 B1: a protected location that does not exist yet is recognised by a second spelling: a root write grant draws a card for <alias>/.aws/config", async (t) => {
+  aliasKeepsItsSpelling(t);
+  const AWS = join(home, ".aws");
+  assert.equal(fs.existsSync(AWS), false, "precondition: .aws exists in the stand-in home");
+  const entry = localExec.protectedNow().find((p) => p.path === AWS);
+  assert.ok(entry?.anchor && !entry.identity, "precondition: the missing .aws is not anchored to an existing ancestor");
+  givenPerms({ grants: [{ action: "write-file", path: ROOT, kind: "dir" }] });
+  const plain = viaAlias(join(home, "kyb721-new-by-alias.txt"));
+  t.after(() => rmSync(join(home, "kyb721-new-by-alias.txt"), { force: true }));
+  await servedNoCard(relay.request("write-file", { path: plain, content: "new\n" }), "positive control: a new plain file by the alias");
+  await drawsCard(relay.request("write-file", { path: viaAlias(join(AWS, "config")), content: "[default]\n" }), "create the aliased .aws/config");
+  assert.equal(fs.existsSync(AWS), false, ".aws was created");
 });
 
 test("KYB-721 B1: a hard link to a protected file is recognised by identity, with no mock", async (t) => {

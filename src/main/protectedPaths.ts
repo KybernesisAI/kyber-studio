@@ -54,6 +54,13 @@ export interface ProtectedPath {
    * spellings only and leaves it unset.
    */
   identity?: string;
+  /**
+   * For a location that does not exist yet: the identity of its nearest
+   * existing ancestor, and the segments below that ancestor (case-folded where
+   * the platform folds case), so a request creating it by another spelling is
+   * still recognised. Set by `withIdentities` in `pathScope.ts`.
+   */
+  anchor?: { identity: string; rest: readonly string[] };
 }
 
 /** On every platform: Studio's own configuration folder, never grantable at all. */

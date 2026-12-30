@@ -257,9 +257,10 @@ export function clearServerPermissions(serverIds: readonly string[]): void {
  * `~/dotfiles`, the key a request reaches resolves under `~/dotfiles`, and
  * only the resolved entry catches it.
  *
- * Each existing entry also carries its file identity (`fileIdentity`), so a
- * target reached by a spelling `realpath` does not merge (a macOS firmlink, a
- * Windows UNC path) is still recognised (`withinProtected` in ./pathScope).
+ * Each existing entry also carries its file identity (`fileIdentity`), and
+ * each missing one its nearest existing ancestor's, so a target reached by a
+ * spelling `realpath` does not merge (a macOS firmlink, a Windows UNC path) is
+ * still recognised (`withinProtected` in ./pathScope).
  */
 export function protectedNow(): ProtectedPath[] {
   const home = app.getPath("home");
@@ -271,7 +272,7 @@ export function protectedNow(): ProtectedPath[] {
     userData: app.getPath("userData"),
   });
   const out: ProtectedPath[] = [];
-  for (const entry of withIdentities(list, fileIdentity)) {
+  for (const entry of withIdentities(list, fileIdentity, process.platform)) {
     out.push(entry);
     try {
       const resolved = resolveAtCallTime(entry.path);

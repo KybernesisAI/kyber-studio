@@ -131,7 +131,7 @@ test("KYB-721 AC: containment resolves at call time: a link made inside D after 
 test("KYB-721 AC: a walk stays inside the grant: a depth-3 list and a search do not enter a link out of D or a protected folder inside D", async (t) => {
   // D is the stand-in home: the one folder here with a protected folder inside it.
   const D = home;
-  const away = realpathSync(mkdtempSync(join(tmpdir(), "kyb-721-away-")));
+  const away = realpathSync.native(mkdtempSync(join(tmpdir(), "kyb-721-away-")));
   t.after(() => rmSync(away, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 }));
   mkdirSync(join(away, "deep"));
   writeFileSync(join(away, "deep", "away.txt"), `${MARKER} away\n`);
@@ -424,6 +424,28 @@ test("KYB-721 AC: a symlink into a protected path, made inside a granted folder 
   await drawsCard(relay.request("read-file", { path: join(D, "keys", "id_ed25519") }), "read the key through a link in D");
   linkDir(relay.userData, join(D, "cfg"));
   await errorNoCard(relay.request("read-file", { path: join(D, "cfg", "local-permissions.json") }), "read the permissions file through a link in D");
+});
+
+test("KYB-721 I.4 (Windows runner): a request naming a location by its 8.3 short form is judged by the long form: served under a grant on the long form, and .ssh still draws a card", { skip: process.platform === "win32" ? false : "needs Windows: 8.3 short names are a Windows filesystem form" }, async (t) => {
+  // The runner's temp folder is itself a short form (C:\Users\RUNNER~1\...),
+  // and the harness's folder is its long form, so the short spelling of the
+  // stand-in home is the temp folder as given plus the harness's own name.
+  const shortTemp = tmpdir();
+  const longTemp = realpathSync.native(shortTemp);
+  const prefix = longTemp.toLowerCase() + sep;
+  if (longTemp.toLowerCase() === shortTemp.toLowerCase() || !home.toLowerCase().startsWith(prefix)) {
+    t.diagnostic(`KYB-721 native: win32 8.3 relay: skipped, the temp folder ${shortTemp} has no short form to test (long form ${longTemp})`);
+    return t.skip("the temp folder is not an 8.3 short form on this runner");
+  }
+  const shortHome = join(shortTemp, home.slice(prefix.length));
+  t.diagnostic(`KYB-721 native: win32 8.3 relay: ran, requests named ${shortHome} for ${home}`);
+  const viaShort = (path) => join(shortHome, path.slice(home.length + 1));
+  const D = fresh("short-form");
+  writeFileSync(join(D, "s.txt"), `${MARKER} short\n`);
+  givenPerms({ grants: [{ action: "read-file", path: home, kind: "dir" }] });
+  const read = await servedNoCard(relay.request("read-file", { path: viaShort(join(D, "s.txt")) }), "read a file by the short form");
+  assert.equal(read.content, `${MARKER} short\n`);
+  await drawsCard(relay.request("read-file", { path: viaShort(KEY) }), "read the key by the short form");
 });
 
 test("KYB-721 I.4: with the platform pinned to macOS, .SSH is caught as .ssh under a home grant; pinned to Linux it is a different folder", async (t) => {

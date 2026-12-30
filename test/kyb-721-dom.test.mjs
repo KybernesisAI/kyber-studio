@@ -38,7 +38,7 @@ globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
 const { act, createElement } = await import("react");
 const { createRoot } = await import("react-dom/client");
-const { LocalPermissions } = await import("../src/renderer/src/components/Panel.tsx");
+const { LocalPermissions, GRANTS_READ_FAILED_MESSAGE, NEVER_OVERRIDES_GRANTS_TEXT } = await import("../src/renderer/src/components/Panel.tsx");
 const { LocalAskCard } = await import("../src/renderer/src/components/LocalAsk.tsx");
 
 after(() => dom.window.close());
@@ -217,5 +217,60 @@ test("KYB-721 AC: Settings lists each grant with its effect and path, marks a pr
   assert.ok(first.card, "the request after Revoke was served with no card");
   relay.localExec.answerAsk(first.card.id, false, false);
   await after.response;
+  await unmount();
+});
+
+test("KYB-721: when the approved locations cannot be read, Settings says so and does not claim that everything asks first, and a later save keeps the alert", async () => {
+  givenPerms({});
+  const errors = [];
+  const realError = console.error;
+  console.error = (...args) => errors.push(args.join(" "));
+  try {
+    const { host, unmount } = await mount(
+      LocalPermissions,
+      joinedApi({ localGrants: () => Promise.reject(new Error("EBUSY: the permissions file is locked")) }),
+    );
+    const alert = () => host.querySelector("[role=alert]")?.textContent ?? "";
+    assert.equal(alert(), GRANTS_READ_FAILED_MESSAGE, "no alert for unread grants");
+    assert.ok(!text(host).includes("Every one of these asks first"), "the header claims nothing is approved while grants may exist");
+    assert.ok(errors.some((e) => e.includes("could not read grants")), "the error was not logged");
+
+    const select = row(host, "Run commands").querySelector("select");
+    await act(async () => {
+      select.value = "never";
+      select.dispatchEvent(new dom.window.Event("change", { bubbles: true }));
+    });
+    await settle();
+    assert.equal(row(host, "Run commands").querySelector("select").value, "never", "positive control: the save did not land");
+    assert.equal(alert(), GRANTS_READ_FAILED_MESSAGE, "a successful save cleared the alert while the grants are still unread");
+    await unmount();
+  } finally {
+    console.error = realError;
+  }
+});
+
+test("KYB-721: a row set to Never says its listed locations are not used until it is set back to Ask", async () => {
+  const D = join(relay.dir, "kyb721-dom-never");
+  mkdirSync(D, { recursive: true });
+  givenPerms({
+    "read-file": "never",
+    grants: [
+      { action: "read-file", path: D, kind: "dir" },
+      { action: "list-directory", path: D, kind: "dir" },
+    ],
+  });
+  const { host, unmount } = await mount(LocalPermissions, joinedApi());
+  const notes = [...host.querySelectorAll(".local-grant__never")];
+  assert.deepEqual(notes.map((n) => n.getAttribute("data-grant-action")), ["read-file"], "the note is not under the Never row alone");
+  assert.equal(notes[0].textContent, NEVER_OVERRIDES_GRANTS_TEXT);
+  assert.ok(row(host, "Read files").parentElement.contains(notes[0]), "the note is not under Read files");
+
+  const select = row(host, "Read files").querySelector("select");
+  await act(async () => {
+    select.value = "ask";
+    select.dispatchEvent(new dom.window.Event("change", { bubbles: true }));
+  });
+  await settle();
+  assert.equal(host.querySelectorAll(".local-grant__never").length, 0, "the note stayed after the row was set back to Ask");
   await unmount();
 });

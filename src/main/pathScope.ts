@@ -29,16 +29,28 @@ import { type ProtectedPath, pathPlatform } from "./protectedPaths";
  *   is the same folder as `C:\Users\<u>`, and each keeps its own spelling.
  *   So a target is inside a protected location when its spelling says so OR
  *   any existing ancestor-or-self of it is that location (same device and
- *   inode). The spelling check stays: it covers protected locations that do
- *   not exist yet, and the case rules.
+ *   inode). A protected location that does not exist yet has no identity of
+ *   its own, so it is matched through its nearest existing ancestor instead:
+ *   that ancestor's identity, then the missing segments, compared segment by
+ *   segment with the platform's case rules. The spelling check stays for the
+ *   case rules, and for an entry with no existing ancestor to anchor it.
  */
 
 /**
- * The identities of a path's existing ancestors, the path itself included.
- * Supplied by the caller, so the decisions below stay pure: `ancestorIdentities`
- * builds one from `fileIdentity` for real use, and a test passes a fake.
+ * Where a file identity occurs among a path's existing ancestors, the path
+ * itself included. Supplied by the caller, so the decisions below stay pure:
+ * `ancestorIdentities` builds one from `fileIdentity` for real use, and a test
+ * passes a fake.
  */
-export type AncestorIdentities = (path: string) => ReadonlySet<string>;
+export interface AncestorIdentities {
+  /**
+   * The depth of each ancestor-or-self of `path` whose identity is
+   * `identity`, nearest first, empty when there is none. A depth is a segment
+   * count as `pathSegments` makes it, the root being 1, so the segments of
+   * `path` below that ancestor are `pathSegments(path).slice(depth)`.
+   */
+  depths(path: string, identity: string): number[];
+}
 
 export type GrantKind = "file" | "dir";
 
@@ -90,7 +102,9 @@ export function samePath(a: string, b: string, platform: string): boolean {
 
 /**
  * Whether `path` is `p` or inside it: by spelling (`isWithin`), or, given
- * `ids`, because one of its existing ancestors-or-self has `p`'s identity.
+ * `ids`, because one of its existing ancestors-or-self has `p`'s identity, or,
+ * when `p` does not exist, because one of them has the identity of `p`'s
+ * nearest existing ancestor and the segments below it are `p`'s missing ones.
  */
 export function withinProtected(
   path: string,
@@ -99,7 +113,14 @@ export function withinProtected(
   ids?: AncestorIdentities,
 ): boolean {
   if (isWithin(path, p.path, platform)) return true;
-  return Boolean(ids && p.identity && ids(path).has(p.identity));
+  if (!ids) return false;
+  if (p.identity && ids.depths(path, p.identity).length > 0) return true;
+  const anchor = p.anchor;
+  if (!anchor) return false;
+  const found = ids.depths(path, anchor.identity);
+  if (found.length === 0) return false;
+  const segments = pathSegments(path, platform);
+  return found.some((depth) => anchor.rest.every((segment, i) => segments[depth + i] === segment));
 }
 
 /** Whether `target` is inside a location that is never grantable at all (Studio's configuration folder). */
@@ -170,39 +191,90 @@ export function fileIdentity(path: string): string | null {
 }
 
 /**
- * `list` with each entry's identity filled in from `identityOf` (null: it does
- * not exist or cannot be read, and the entry is matched by spelling alone).
+ * `list` with each entry's identity filled in from `identityOf`. An entry that
+ * has none (it does not exist, or cannot be read) is anchored instead to its
+ * nearest ancestor that has one, with the segments below that ancestor, so a
+ * request that would create it by another spelling is still recognised. An
+ * entry with neither is matched by spelling alone.
  */
 export function withIdentities(
   list: readonly ProtectedPath[],
   identityOf: (path: string) => string | null,
+  platform: string,
 ): ProtectedPath[] {
-  return list.map((p) => ({ ...p, identity: identityOf(p.path) ?? undefined }));
+  const a = api(platform);
+  return list.map((p) => {
+    const identity = identityOf(p.path);
+    if (identity) return { ...p, identity, anchor: undefined };
+    let above = a.normalize(p.path);
+    for (let parent = a.dirname(above); parent !== above; parent = a.dirname(above)) {
+      above = parent;
+      const found = identityOf(above);
+      if (found) {
+        const rest = pathSegments(p.path, platform).slice(pathSegments(above, platform).length);
+        return { ...p, identity: undefined, anchor: { identity: found, rest } };
+      }
+    }
+    return { ...p, identity: undefined, anchor: undefined };
+  });
 }
+
+/** One level of a path's ancestry: its identity, its depth, and the level above. */
+interface Level {
+  id: string | null;
+  depth: number;
+  up: Level | null;
+}
+
+/** How many recently asked paths that are not known folders are kept, so one decision asking about a path repeatedly looks it up once. */
+const RECENT = 64;
 
 /**
  * `AncestorIdentities` from a per-path identity lookup, memoised.
  *
- * A path's set is its own identity added to its parent's set, and each set is
- * kept, so a walk pays one lookup per entry: the folder it is in was looked up
- * when the walk entered it. Pure given `identityOf`; `fileIdentity` is the
- * real one.
+ * Only FOLDERS are kept: a path asked about as the parent of another, which a
+ * walk always reaches before what is inside it. Each keeps its own identity
+ * and a link to its parent's level, so nothing is copied per path, and a file
+ * costs one lookup and a walk up its folders' chain. The last few paths asked
+ * about directly are also kept, in a small bounded table, because one decision
+ * asks about the same target, and the same grant, once per protected entry.
+ * Pure given `identityOf`; `fileIdentity` is the real one.
  */
 export function ancestorIdentities(identityOf: (path: string) => string | null, platform: string): AncestorIdentities {
   const a = api(platform);
-  const cache = new Map<string, ReadonlySet<string>>();
-  const of = (path: string): ReadonlySet<string> => {
-    const key = a.normalize(path);
-    const known = cache.get(key);
-    if (known) return known;
+  const folders = new Map<string, Level>();
+  const recent = new Map<string, Level>();
+  const build = (key: string): Level => {
     const parent = a.dirname(key);
-    const above: ReadonlySet<string> = parent === key ? new Set<string>() : of(parent);
-    const own = identityOf(key);
-    const set = own && !above.has(own) ? new Set([...above, own]) : above;
-    cache.set(key, set);
-    return set;
+    const up = parent === key ? null : folder(parent);
+    return { id: identityOf(key), depth: up ? up.depth + 1 : 1, up };
   };
-  return of;
+  const folder = (key: string): Level => {
+    let level = folders.get(key);
+    if (level) return level;
+    level = recent.get(key) ?? build(key);
+    recent.delete(key);
+    folders.set(key, level);
+    return level;
+  };
+  const levelOf = (path: string): Level => {
+    const key = a.normalize(path);
+    const known = folders.get(key) ?? recent.get(key);
+    if (known) return known;
+    const level = build(key);
+    if (recent.size >= RECENT) recent.clear();
+    recent.set(key, level);
+    return level;
+  };
+  return {
+    depths(path, identity) {
+      const out: number[] = [];
+      for (let level: Level | null = levelOf(path); level; level = level.up) {
+        if (level.id === identity) out.push(level.depth);
+      }
+      return out;
+    },
+  };
 }
 
 /** How many links one resolution may follow before it is treated as a loop, as the kernel's ELOOP. */

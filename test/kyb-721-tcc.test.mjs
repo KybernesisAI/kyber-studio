@@ -186,6 +186,16 @@ test("KYB-721 B2: off macOS, a deeper folder that cannot be read fails the list,
 
 test("KYB-721 B2: on macOS, a stat that macOS refuses on a read gives the macOS refusal, not No such file", async (t) => {
   refuse(t, "statSync", "EPERM", (path) => path === file);
+  // existsSync does not go through fs.statSync, and on macOS it answers false
+  // for a file TCC refuses: so a read that asked it first would say "No such
+  // file". Made to answer so here, or the test could not fail.
+  const realExists = fs.existsSync;
+  const exists = t.mock.method(fs, "existsSync", (path) => (String(path) === file ? false : realExists(path)));
+  syncBuiltinESMExports();
+  t.after(() => {
+    exists.mock.restore();
+    syncBuiltinESMExports();
+  });
   const response = await onPlatform("darwin", readUnderGrant);
   isMacosRefusal(response);
   assert.doesNotMatch(response.error, /No such file/);

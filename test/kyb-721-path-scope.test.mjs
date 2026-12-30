@@ -263,10 +263,33 @@ test("KYB-721 I.4 (Windows runner): a lower-case drive letter resolves and does 
   assert.equal(covers(dirGrant(home), target, list, "win32"), false);
 });
 
+/**
+ * A folder's 8.3 short form, from Windows itself (`Scripting.FileSystemObject`).
+ *
+ * The path goes in through an environment variable, so it is never quoted on
+ * a command line. Through cmd's `for %I ... %~sI` it was: Node escaped the
+ * inner quotes, cmd read them as part of a relative name, and the answer came
+ * back as the current drive's root joined to the quoted path. The answer is
+ * the path unchanged when the volume makes no short names.
+ */
+function shortForm(path) {
+  return execFileSync(
+    "powershell.exe",
+    ["-NoProfile", "-NonInteractive", "-Command", "(New-Object -ComObject Scripting.FileSystemObject).GetFolder($env:KYB721_SHORT_OF).ShortPath"],
+    { encoding: "utf8", env: { ...process.env, KYB721_SHORT_OF: path } },
+  ).trim();
+}
+
 test("KYB-721 I.4 (Windows runner): an 8.3 short name resolves to the long one and does not reach .ssh", { skip: onlyOnWindows }, (t) => {
   const { home, list } = windowsHome(t);
-  const short = execFileSync("cmd.exe", ["/d", "/c", `for %I in ("${home}") do @echo %~sI`], { encoding: "utf8" }).trim();
-  if (short.toLowerCase() === home.toLowerCase()) return t.skip("8.3 names are disabled on this volume");
+  const short = shortForm(home);
+  // A malformed answer is this test's fault, not the product's: fail, saying what came back.
+  assert.ok(win32.isAbsolute(short) && !short.includes('"') && existsSync(short), `Windows did not give a usable short form for ${home}: ${JSON.stringify(short)}`);
+  if (short.toLowerCase() === home.toLowerCase()) {
+    t.diagnostic(`KYB-721 native: win32 8.3: skipped, no short form for ${home}; 8.3 names are disabled on this volume`);
+    return t.skip("8.3 names are disabled on this volume");
+  }
+  t.diagnostic(`KYB-721 native: win32 8.3: ran, short form ${short} for ${home}`);
   const target = resolveAtCallTime(join(short, ".ssh", "id_ed25519"));
   assert.ok(samePath(target, join(home, ".ssh", "id_ed25519"), "win32"), `the short name did not resolve: ${target}`);
   assert.equal(covers(dirGrant(home), target, list, "win32"), false);
@@ -309,7 +332,7 @@ for (const platform of PLATFORMS) {
     const sshAlias = ALIAS[platform](ssh);
     const configAlias = ALIAS[platform](bases.userData);
     const ids = fakeIds(platform, { [ssh]: "d:1", [sshAlias]: "d:1", [bases.userData]: "d:2", [configAlias]: "d:2" });
-    const list = withIdentities(listFor(platform), (p) => (samePath(p, ssh, platform) ? "d:1" : samePath(p, bases.userData, platform) ? "d:2" : null));
+    const list = withIdentities(listFor(platform), (p) => (samePath(p, ssh, platform) ? "d:1" : samePath(p, bases.userData, platform) ? "d:2" : null), platform);
     const root = dirGrant(MACHINES[platform].api.parse(sshAlias).root);
     const key = MACHINES[platform].api.join(sshAlias, "id_ed25519");
     const perms = MACHINES[platform].api.join(configAlias, "local-permissions.json");
@@ -330,12 +353,12 @@ for (const platform of PLATFORMS) {
 }
 
 test("KYB-721 B1: an entry with no identity (missing, or refused) is matched by spelling alone, and no lookup throws", () => {
-  const list = withIdentities(listFor("linux"), () => null);
-  assert.ok(list.every((p) => p.identity === undefined));
+  const list = withIdentities(listFor("linux"), () => null, "linux");
+  assert.ok(list.every((p) => p.identity === undefined && p.anchor === undefined));
   const ids = ancestorIdentities(() => null, "linux");
   assert.equal(covers(dirGrant("/home/u"), "/home/u/.ssh/id", list, "linux", ids), false, "spelling check lost");
   assert.equal(covers(dirGrant("/home/u"), "/home/u/proj/a", list, "linux", ids), true);
-  assert.deepEqual([...ids("/home/u/a/b")], []);
+  assert.deepEqual(ids.depths("/home/u/a/b", "d:1"), []);
 });
 
 test("KYB-721 B1: ancestorIdentities looks each path up once, so a walk pays one lookup per entry", () => {
@@ -344,13 +367,67 @@ test("KYB-721 B1: ancestorIdentities looks each path up once, so a walk pays one
     seen.push(p);
     return `id:${p}`;
   }, "linux");
-  assert.deepEqual([...ids("/a/b/c")], ["id:/", "id:/a", "id:/a/b", "id:/a/b/c"]);
+  assert.deepEqual(
+    ["id:/", "id:/a", "id:/a/b", "id:/a/b/c", "id:/x"].map((id) => ids.depths("/a/b/c", id)),
+    [[1], [2], [3], [4], []],
+  );
   seen.length = 0;
-  ids("/a/b/c/d1");
-  ids("/a/b/c/d2");
-  ids("/a/b/c");
-  assert.deepEqual(seen, ["/a/b/c/d1", "/a/b/c/d2"], "an ancestor was looked up again");
+  ids.depths("/a/b/c/d1", "id:/a");
+  ids.depths("/a/b/c/d2", "id:/a");
+  ids.depths("/a/b/c", "id:/a");
+  ids.depths("/a/b/c/d1", "id:/a/b/c/d1");
+  assert.deepEqual(seen, ["/a/b/c/d1", "/a/b/c/d2"], "an ancestor, or a path just asked about, was looked up again");
 });
+
+test("KYB-721 B1: ancestorIdentities stays correct past its bound on recently asked paths", () => {
+  const seen = [];
+  const ids = ancestorIdentities((p) => {
+    seen.push(p);
+    return `id:${p}`;
+  }, "linux");
+  for (let i = 0; i < 200; i++) assert.deepEqual(ids.depths(`/w/f${i}`, `id:/w/f${i}`), [3]);
+  assert.deepEqual(ids.depths("/w/f0", "id:/w/f0"), [3], "an evicted path answered wrongly");
+  assert.deepEqual(ids.depths("/w/f0", "id:/w"), [2]);
+  assert.equal(seen.filter((p) => p === "/w").length, 1, "the folder was looked up again");
+});
+
+// ---- A protected location that does not exist yet, by a second spelling --------------
+
+for (const platform of PLATFORMS) {
+  test(`KYB-721 B1: on ${platform}, a protected location that does not exist yet is recognised under a second spelling through its nearest existing ancestor`, () => {
+    const { api, bases } = MACHINES[platform];
+    const home = bases.home;
+    const homeAlias = ALIAS[platform](home);
+    // Only the home folder exists: .aws and the configuration folder do not.
+    const ids = fakeIds(platform, { [home]: "d:h", [homeAlias]: "d:h" });
+    const list = withIdentities(listFor(platform), (p) => (samePath(p, home, platform) ? "d:h" : null), platform);
+    const aws = list.find((p) => samePath(p.path, at(platform, ".aws"), platform));
+    assert.deepEqual(aws.anchor, { identity: "d:h", rest: [".aws"] }, "the missing .aws is not anchored to the home folder");
+    assert.equal(aws.identity, undefined);
+    const root = dirGrant(api.parse(homeAlias).root);
+    const config = api.join(homeAlias, ".aws", "config");
+    const perms = api.join(ALIAS[platform](bases.userData), "local-permissions.json");
+
+    // Spelling alone misses both.
+    assert.equal(covers(root, config, list, platform), true, "precondition: the spelling check alone covers the aliased .aws/config");
+    assert.equal(inNeverGrantable(perms, list, platform), false, "precondition: the spelling check alone misses the aliased configuration folder");
+
+    assert.equal(covers(root, config, list, platform, ids), false, "a root grant reaches a .aws that does not exist yet by another spelling");
+    assert.equal(withinProtected(api.join(homeAlias, ".aws"), aws, platform, ids), true);
+    assert.equal(inNeverGrantable(perms, list, platform, ids), true, "the missing configuration folder by another spelling is grantable");
+    // A grant naming the aliased .aws names it.
+    assert.equal(covers(dirGrant(api.join(homeAlias, ".aws")), config, list, platform, ids), true);
+    // Segments compare whole, with the platform's case rules.
+    assert.equal(covers(root, api.join(homeAlias, ".awsx", "config"), list, platform, ids), true, ".awsx was taken for .aws");
+    assert.equal(
+      covers(root, api.join(homeAlias, ".AWS", "config"), list, platform, ids),
+      !foldsCase(platform),
+      foldsCase(platform) ? ".AWS reached .aws on a platform that folds case" : ".AWS was taken for .aws on Linux",
+    );
+    // Positive control: an ordinary new file under the alias is covered.
+    assert.equal(covers(root, api.join(homeAlias, "proj", "new.txt"), list, platform, ids), true);
+  });
+}
 
 test("KYB-721 B1: fileIdentity is device and inode, equal for two names of one folder, and null for a missing path", (t) => {
   const dir = scratch(t);
@@ -363,7 +440,7 @@ test("KYB-721 B1: fileIdentity is device and inode, equal for two names of one f
 
 /** The real protected list for a stand-in home, with real identities, as `protectedNow` builds it. */
 function nativeList(home, userData) {
-  return withIdentities(protectedPaths(process.platform, { home, appData: home, localAppData: home, userData }), fileIdentity);
+  return withIdentities(protectedPaths(process.platform, { home, appData: home, localAppData: home, userData }), fileIdentity, process.platform);
 }
 
 test("KYB-721 B1 (macOS runner): .ssh and the configuration folder reached through /System/Volumes/Data are caught", { skip: process.platform === "darwin" ? false : "needs macOS: /System/Volumes/Data is a firmlink there" }, (t) => {
@@ -375,11 +452,18 @@ test("KYB-721 B1 (macOS runner): .ssh and the configuration folder reached throu
   writeFileSync(join(home, ".ssh", "id_ed25519"), "key");
   writeFileSync(join(userData, "local-permissions.json"), "{}");
   const data = join("/System/Volumes/Data", home);
-  if (!existsSync(join(data, ".ssh", "id_ed25519"))) return t.skip("the Data volume does not expose this home folder");
+  if (!existsSync(join(data, ".ssh", "id_ed25519"))) {
+    t.diagnostic(`KYB-721 native: darwin firmlink: skipped, ${data} does not expose the stand-in home folder`);
+    return t.skip("the Data volume does not expose this home folder");
+  }
   const list = nativeList(home, userData);
   const ids = ancestorIdentities(fileIdentity, "darwin");
   const key = resolveAtCallTime(join(data, ".ssh", "id_ed25519"));
   const perms = resolveAtCallTime(join(data, "cfg", "local-permissions.json"));
+  const kept = key.startsWith("/System/Volumes/Data/");
+  t.diagnostic(
+    `KYB-721 native: darwin firmlink: realpathSync.native ${kept ? "kept" : "did not keep"} the /System/Volumes/Data spelling (${key}), so identity was ${kept ? "needed" : "not needed"}`,
+  );
   assert.equal(covers(dirGrant("/"), key, list, "darwin", ids), false, `a root grant reached ${key}`);
   assert.equal(inNeverGrantable(perms, list, "darwin", ids), true, `${perms} is grantable`);
 });
@@ -390,11 +474,18 @@ test("KYB-721 B1 (Windows runner): .ssh and the configuration folder reached thr
   mkdirSync(userData);
   writeFileSync(join(userData, "local-permissions.json"), "{}");
   const unc = `\\\\localhost\\${home[0]}$${home.slice(2)}`;
-  if (!existsSync(unc)) return t.skip("the administrative share is not reachable on this runner");
+  if (!existsSync(unc)) {
+    t.diagnostic(`KYB-721 native: win32 UNC: skipped, the administrative share ${unc} is not reachable`);
+    return t.skip("the administrative share is not reachable on this runner");
+  }
   const list = nativeList(home, userData);
   const ids = ancestorIdentities(fileIdentity, "win32");
   const key = resolveAtCallTime(join(unc, ".ssh", "id_ed25519"));
   const perms = resolveAtCallTime(join(unc, "cfg", "local-permissions.json"));
+  const kept = key.startsWith("\\\\");
+  t.diagnostic(
+    `KYB-721 native: win32 UNC: the administrative share was reachable and the test ran; realpathSync.native ${kept ? "kept" : "did not keep"} the UNC spelling (${key}), so identity was ${kept ? "needed" : "not needed"}`,
+  );
   assert.equal(covers(dirGrant(win32.parse(key).root), key, list, "win32", ids), false, `a root grant reached ${key}`);
   assert.equal(inNeverGrantable(perms, list, "win32", ids), true, `${perms} is grantable`);
 });

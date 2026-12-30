@@ -81,9 +81,13 @@ rl.on("line", (line) => {
 `;
 
 export async function relayHarness({ ipc = false } = {}) {
-  // Resolved: on macOS the temp folder is under /var, a link to /private/var,
-  // and a server started there reports the resolved path as its working folder.
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), "kyb-706-")));
+  // Resolved by the operating system (`realpathSync.native`), as the app
+  // resolves every target: on macOS the temp folder is under /var, a link to
+  // /private/var, and a server started there reports the resolved path as its
+  // working folder; on Windows the temp folder can be an 8.3 short form
+  // (C:\Users\RUNNER~1\...), which only the native call expands, so a grant
+  // written here in the short form would never match a resolved target.
+  const dir = realpathSync.native(mkdtempSync(join(tmpdir(), "kyb-706-")));
   const userData = join(dir, "kyber-studio-config");
   mkdirSync(userData);
   const handlers = new Map();

@@ -1322,6 +1322,21 @@ export function grantScopeText(grant: Pick<LocalGrantView, "kind" | "protected">
 export const PERMISSION_SAVE_FAILED_MESSAGE = "Couldn’t save that setting. Please try again.";
 
 /**
+ * What the permissions card says when the approved locations cannot be read
+ * (KYB-721). Some may exist, so the card must not claim that everything asks
+ * first. The error itself goes to the log, as for a refused save.
+ */
+export const GRANTS_READ_FAILED_MESSAGE =
+  "Couldn’t read the approved files and folders, so some may not ask first. Reopen Settings to try again.";
+
+/**
+ * What a row set to Never says under its location grants (KYB-721). Never is
+ * checked before any grant, so the grants are kept but not used.
+ */
+export const NEVER_OVERRIDES_GRANTS_TEXT =
+  "Never is set for this, so these locations are not used until it is set back to Ask.";
+
+/**
  * What the local services row asks before Always overrides servers set to
  * Never (KYB-710). Always sets every stored server to Always, so a refusal a
  * person gave one server on a card would be undone without their seeing it.
@@ -1337,6 +1352,9 @@ export function LocalPermissions(): ReactNode {
   const [perms, setPerms] = useState<Record<LocalAction, LocalPermission> | null>(null);
   const [grants, setGrants] = useState<LocalGrantView[]>([]);
   const [saveError, setSaveError] = useState<string | null>(null);
+  // Whether the location grants could not be read, so the header must not
+  // claim that nothing is approved (KYB-721).
+  const [grantsUnread, setGrantsUnread] = useState(false);
   // How many servers are at Never while Always on the local services row
   // waits to be confirmed; null when nothing is waiting (KYB-710).
   const [confirmAlways, setConfirmAlways] = useState<number | null>(null);
@@ -1348,9 +1366,10 @@ export function LocalPermissions(): ReactNode {
     void window.studio
       ?.localGrants?.()
       .then((g) => live && setGrants(g))
-      .catch((error: unknown) =>
-        console.error(`[permissions] could not read grants: ${error instanceof Error ? error.message : String(error)}`),
-      );
+      .catch((error: unknown) => {
+        console.error(`[permissions] could not read grants: ${error instanceof Error ? error.message : String(error)}`);
+        if (live) setGrantsUnread(true);
+      });
     return () => {
       live = false;
     };
@@ -1435,13 +1454,20 @@ export function LocalPermissions(): ReactNode {
         <div style={{ flex: 1 }}>
           <div>What agents may do on this computer</div>
           <div className="muted">
-            {standing === 0 && locations === 0
+            {standing === 0 && locations === 0 && grantsUnread
+              ? "Some files and folders may be approved."
+              : standing === 0 && locations === 0
               ? "Every one of these asks first. Answering “always” or “never” on a card is remembered here, except for local services, where each server keeps its own answer. For files and folders, “always” approves only the location the card named."
               : `${standing} of these no longer ask${
                   locations ? `, and ${locations} ${locations === 1 ? "location is" : "locations are"} approved` : ""
                 }. Set a row back to “Ask”, or revoke a location, to be prompted again.`}
           </div>
-          {saveError ? <div className="muted" role="alert">{saveError}</div> : null}
+          {/* A successful save clears saveError; the grants are still unread, so that alert stays. */}
+          {saveError || grantsUnread ? (
+            <div className="muted" role="alert">
+              {saveError ?? GRANTS_READ_FAILED_MESSAGE}
+            </div>
+          ) : null}
         </div>
       </div>
       {LOCAL_ACTIONS.map((a) => (
@@ -1483,6 +1509,11 @@ export function LocalPermissions(): ReactNode {
                   </div>
                 ))
             : null}
+          {a.perLocation && perms[a.action] === "never" && grants.some((g) => g.action === a.action) ? (
+            <div className="muted local-grant__never" data-grant-action={a.action} style={{ marginTop: 6, paddingLeft: 12 }}>
+              {NEVER_OVERRIDES_GRANTS_TEXT}
+            </div>
+          ) : null}
           {a.action === "local-mcp" && confirmAlways !== null ? (
             <div className="card" style={{ marginTop: 10 }}>
               <div style={{ marginBottom: 10 }}>{localServicesConfirmText(confirmAlways)}</div>
