@@ -162,7 +162,8 @@ const EMPTY_COMMANDS = [
 for (const c of EMPTY_COMMANDS) {
   test(`KYB-722 AC: an empty command is refused before any card (${c.how})`, async () => {
     const error = await refusedBeforeAnyCard(c.payload, c.how);
-    assert.match(error, /\bcommand\b/, `the error does not name the field: ${error}`);
+    // Not `/\bcommand\b/`: that matches inside "run-command", so any message would pass.
+    assert.match(error, /needs a command\b/, `the error does not name the field: ${error}`);
     assertNamesNoLocation(error, "the error");
   });
 }
@@ -225,7 +226,8 @@ test("KYB-722 AC: no card is drawn without a target, for any of the five effects
     );
   }
   // The valid shapes draw cards: a test that drew none would pass by asking nothing.
-  assert.ok(drawn >= 6, `only ${drawn} cards were drawn`);
+  // Seven valid shapes: two commands, two reads, a write, a list and a stored server.
+  assert.equal(drawn, 7, `${drawn} cards were drawn, not 7`);
 });
 
 test("KYB-722 AC: a direct caller of authorizeRequest is held to the refusals, and no card is drawn", async () => {
