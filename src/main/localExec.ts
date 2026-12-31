@@ -2,7 +2,7 @@ import { callServer, listServers } from "./localMcp";
 import { writeAtomic } from "./atomicWrite";
 import { spawn } from "node:child_process";
 import { killTree, shellInvocation } from "./platformShell";
-import { type Stats, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { type Stats, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { hostname, platform } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import {
@@ -547,6 +547,10 @@ export async function authorizeRequest(sender: WebContents | null, request: Loca
   if (isPathAction(request.action)) {
     return authorizePath(sender, request as LocalRequest & { action: PathAction });
   }
+  // KYB-722. Checked here as well as in the relay handler, as KYB-720's
+  // refusal is in `authorizePath`, so no caller draws a card for it.
+  const malformed = commandRefusal(request.action, request.payload);
+  if (malformed) return { outcome: "error", message: malformed };
   return (await authorizeEffect(sender, request)) ? { outcome: "allow" } : { outcome: "deny" };
 }
 
@@ -632,7 +636,9 @@ export function rememberDecision(remember: () => void, log: (line: string) => vo
 function describe(action: LocalAction, payload: Record<string, unknown>): string {
   switch (action) {
     case "run-command":
-      return `${String(payload.command ?? "")}${payload.cwd ? `  ·  in ${String(payload.cwd)}` : ""}`;
+      // KYB-722. Always the directory, and the same one `runCommand` is given:
+      // with no `cwd` that is the home directory, which the card used to omit.
+      return `${String(payload.command ?? "")}  ·  in ${commandDirectory(payload)}`;
     case "read-file":
       return payload.op === "search"
         ? `search "${String(payload.pattern ?? "")}" under ${String(payload.path ?? "")}`
@@ -670,7 +676,15 @@ function runCommand(
   onFrame?: (chunk: string) => void,
 ): Promise<unknown> {
   const command = String(payload.command ?? "");
-  const cwd = payload.cwd ? String(payload.cwd) : app.getPath("home");
+  // KYB-722. The directory the card named. `commandRefusal` has already turned
+  // away one that is not an existing folder, so there is no fallback here: a
+  // fallback is how a command ran in the home directory after a card naming
+  // somewhere else.
+  const cwd = commandDirectory(payload);
+  // What the reply reports is unchanged by KYB-722: the `cwd` the agent sent,
+  // or the home directory when it sent none. Whether it should report the
+  // resolved one is lane C of KYB-596, which owns what replies disclose.
+  const reportedCwd = payload.cwd ? String(payload.cwd) : app.getPath("home");
   const timeoutMs = Number(payload.timeoutMs ?? 120_000);
 
   return new Promise((res) => {
@@ -680,7 +694,7 @@ function runCommand(
     // for what replaces this and why `shell: true` is not it.
     const invocation = shellInvocation(command);
     const child = spawn(invocation.file, invocation.args, {
-      cwd: existsSync(cwd) ? cwd : app.getPath("home"),
+      cwd,
       windowsVerbatimArguments: invocation.windowsVerbatimArguments,
     });
     let stdout = "";
@@ -733,7 +747,7 @@ function runCommand(
       settled = true;
       stopTick();
       clearTimeout(timer);
-      res({ exitCode: code, stdout, stderr, cwd });
+      res({ exitCode: code, stdout, stderr, cwd: reportedCwd });
     });
   });
 }
@@ -1120,6 +1134,62 @@ export function missingPathRefusal(action: LocalAction, payload: Record<string, 
 }
 
 /**
+ * The directory a `run-command` runs in, absolute.
+ *
+ * @remarks
+ * KYB-722. The one place it is decided, so the consent card (`describe`) and
+ * `spawn` (`runCommand`) cannot name different directories. With no `cwd`, or
+ * an empty one, it is the home directory, as before. A relative `cwd` is
+ * resolved against Studio's working directory, which is where `spawn` resolved
+ * it before; whether a relative `cwd` is accepted at all is lane K of KYB-596.
+ */
+export function commandDirectory(payload: Record<string, unknown> | undefined): string {
+  return payload?.cwd ? resolve(String(payload.cwd)) : app.getPath("home");
+}
+
+/**
+ * Why a `run-command` request is refused before consent, or `null`.
+ *
+ * @remarks
+ * KYB-722. Two requests no card can describe honestly:
+ *
+ * - An empty, absent or whitespace-only `command`, which drew a card with no
+ *   detail at all.
+ * - A `cwd` that is not an existing folder. One that did not exist drew a card
+ *   naming it and then ran the command in the home directory; one naming a
+ *   file drew a card calling it a folder and then failed at `spawn`
+ *   (`existsSync` is true for a file). `statSync` follows links, so a link to
+ *   a folder is accepted.
+ *
+ * Checked where the relay receives a request, in `authorizeRequest`, and at the
+ * top of `executeLocalAction`, as `missingPathRefusal` is. The message names
+ * the field and never the location: it is sent to a remote agent as it stands
+ * (see `relayErrorPayload`).
+ */
+export function commandRefusal(action: LocalAction, payload: Record<string, unknown> | undefined): string | null {
+  if (action !== "run-command") return null;
+  if (String(payload?.command ?? "").trim() === "") {
+    return "run-command needs a command; an empty command is not accepted.";
+  }
+  if (!payload?.cwd) return null;
+  let stats: Stats | null;
+  try {
+    stats = statSync(commandDirectory(payload));
+  } catch {
+    stats = null;
+  }
+  if (!stats?.isDirectory()) {
+    return "run-command needs a cwd that is an existing folder; the cwd it was sent is not one.";
+  }
+  return null;
+}
+
+/** Every refusal of a malformed request, made before consent: KYB-720's and KYB-722's. */
+export function malformedRequestRefusal(action: LocalAction, payload: Record<string, unknown> | undefined): string | null {
+  return missingPathRefusal(action, payload) ?? commandRefusal(action, payload);
+}
+
+/**
  * Run one approved action and answer with what the relay will carry.
  *
  * Exported for one reason: this is the last point before a result leaves the
@@ -1136,8 +1206,9 @@ export async function executeLocalAction(
   scope?: PathScope,
 ): Promise<unknown> {
   // KYB-720. Before anything reaches the filesystem: an empty path would
-  // resolve to Studio's own working directory.
-  const refusal = missingPathRefusal(action, payload);
+  // resolve to Studio's own working directory. KYB-722: and before anything is
+  // spawned, a command that is empty or a `cwd` that is not a folder.
+  const refusal = malformedRequestRefusal(action, payload);
   if (refusal) throw new Error(refusal);
   // `op` narrows WHAT runs; `action` decides what the user consented to. Editing
   // and writing share the write-file effect on purpose — same consequence for
@@ -1375,7 +1446,8 @@ export function startLocalExec(): void {
     // KYB-720. A request that names no location is malformed, not refused by
     // anyone: answered as an error, and before `authorize`, so no card naming
     // nothing is drawn and a standing Always does not serve it either.
-    const refusal = missingPathRefusal(request.action, request.payload);
+    // KYB-722 adds a command that is empty, or a `cwd` that is not a folder.
+    const refusal = malformedRequestRefusal(request.action, request.payload);
     if (refusal) {
       await post("/api/local-exec/responses", { id: request.id, error: refusal });
       if (sender && !sender.isDestroyed()) sender.send("studio:local-done", { id: request.id });
