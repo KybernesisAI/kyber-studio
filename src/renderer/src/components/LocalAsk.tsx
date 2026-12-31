@@ -2,6 +2,35 @@ import { type ReactNode, useEffect, useState } from "react";
 import type { LocalAsk as Ask } from "@shared/ipc";
 import { Icon } from "./primitives";
 
+/** What each path effect does, as the card's Never names it. */
+const EFFECT_PHRASE: Record<string, string> = {
+  "read-file": "read or search files",
+  "write-file": "write or edit files",
+  "list-directory": "list folders",
+};
+
+/**
+ * What the card's Always allow and Never will each cover, before the click
+ * (KYB-721, lane G.6). Null for a card with no location, which offers the
+ * answers as before.
+ *
+ * Always allow names the resolved absolute location: a folder with
+ * everything inside it except protected locations, or one file. It does not
+ * call a folder grant safe: a home-folder grant still reaches documents,
+ * source and history. Never is effect-wide (decision 3), and says so.
+ */
+export function coverageText(ask: Pick<Ask, "action" | "target" | "kind">): { always: string; never: string } | null {
+  const phrase = EFFECT_PHRASE[ask.action];
+  if (!phrase || !ask.target || (ask.kind !== "dir" && ask.kind !== "file")) return null;
+  return {
+    always:
+      ask.kind === "dir"
+        ? `Always allow covers ${ask.target} and everything inside it, except protected locations.`
+        : `Always allow covers ${ask.target} only.`,
+    never: `Never applies to every request to ${phrase} on this computer, not only this one.`,
+  };
+}
+
 /**
  * The consent card for anything that touches this machine.
  *
@@ -31,6 +60,8 @@ export function LocalAskCard(): ReactNode {
   const current = queue[0];
   if (!current) return null;
 
+  const coverage = coverageText(current);
+
   const answer = (allow: boolean, remember: boolean): void => {
     void window.studio.localAnswer({ id: current.id, allow, remember });
     setQueue((q) => q.filter((x) => x.id !== current.id));
@@ -49,6 +80,13 @@ export function LocalAskCard(): ReactNode {
       </div>
 
       {current.detail ? <div className="ask__detail">{current.detail}</div> : null}
+
+      {coverage ? (
+        <div className="ask__coverage">
+          <div className="muted">{coverage.always}</div>
+          <div className="muted">{coverage.never}</div>
+        </div>
+      ) : null}
 
       <div className="ask__who">
         {current.agent} is asking. This applies to every agent you use.

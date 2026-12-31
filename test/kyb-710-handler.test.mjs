@@ -232,14 +232,22 @@ const ACTIONS = [
   ["list-directory", () => ({ path: relay.dir })],
 ];
 
+/**
+ * A standing approval for `action` that serves `payload()`. Since KYB-721 a
+ * path effect has no effect-wide Always: its standing approval is a grant on a
+ * location, here the folder every payload above names or is inside.
+ */
+const standingAllow = (action) =>
+  action === "run-command" ? { [action]: "always" } : { grants: [{ action, path: relay.dir, kind: "dir" }] };
+
 for (const [action, payload] of ACTIONS) {
-  test(`KYB-710 AC8: with local-mcp at never, ${action} is served with no card at always, denied at never, and sends a card at ask`, async () => {
+  test(`KYB-710 AC8: with local-mcp at never, ${action} is served with no card when standing-allowed, denied at never, and sends a card at ask`, async () => {
     writeFileSync(join(relay.dir, "kyb710-read.txt"), "something to read", "utf8");
     const written = join(relay.dir, "kyb710-written.txt");
     rmSync(written, { force: true });
 
-    givenPerms({ "local-mcp": "never", [action]: "always" });
-    await servedWithoutCard(relay.request(action, payload()), `${action} at always`);
+    givenPerms({ "local-mcp": "never", ...standingAllow(action) });
+    await servedWithoutCard(relay.request(action, payload()), `${action} when standing-allowed`);
     if (action === "write-file") assert.equal(existsSync(written), true, "an allowed write was not written");
     rmSync(written, { force: true });
 

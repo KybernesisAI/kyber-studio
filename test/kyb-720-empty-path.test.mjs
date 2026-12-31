@@ -150,10 +150,12 @@ test("a named path under ask still draws a card naming it, and is served once al
   assert.equal(response.result?.count, 1);
 });
 
-test("a named path under always is served without a card", async () => {
+// Since KYB-721 a standing approval for list-directory is a grant on a
+// location, not an effect-wide always, so the grant names the path.
+test("a named path under a standing grant is served without a card", async () => {
   const named = join(relay.dir, "kyb720-named-always");
   mkdirSync(named, { recursive: true });
-  givenPerms({ "list-directory": "always" });
+  givenPerms({ grants: [{ action: "list-directory", path: named, kind: "dir" }] });
   const pending = relay.request("list-directory", { path: named });
   const first = await pending.first;
   if (first.card) relay.localExec.answerAsk(first.card.id, false, false);

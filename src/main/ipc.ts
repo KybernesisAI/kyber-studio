@@ -3,6 +3,7 @@ import { BrowserWindow, Notification, ipcMain, safeStorage, shell, type WebConte
 import type { Attachment } from "../shared/ipc";
 import type {
   CredentialStoreAnswer,
+  LocalGrantView,
   McpServerGrantsResult,
   McpServersResult,
   RevealMcpEnvResult,
@@ -40,9 +41,13 @@ import {
   type LocalPermission,
   answerAsk,
   clearServerPermissions,
+  grantIsProtected,
   isLocalAction,
   isLocalPermission,
+  isPathAction,
+  readGrants,
   readPermissions,
+  revokeGrant,
   serverPermission,
   setLocalServicesPermission,
   setPermission,
@@ -246,6 +251,11 @@ export function setLocalPermissionResult(input: unknown): Record<LocalAction, Lo
   const { action, value } = (input ?? {}) as { action?: unknown; value?: unknown };
   if (!isLocalAction(action)) throw new Error("Refused: not a local action.");
   if (!isLocalPermission(value)) throw new Error("Refused: a permission is ask, always or never.");
+  // KYB-721: a path effect's standing approvals are grants on locations, made
+  // from a card that named one. Its row is Ask or Never.
+  if (isPathAction(action) && value === "always") {
+    throw new Error("Refused: this effect is approved per location, from its card.");
+  }
   if (action !== "local-mcp") {
     setPermission(action, value);
   } else if (value === "never") {
@@ -256,6 +266,28 @@ export function setLocalPermissionResult(input: unknown): Record<LocalAction, Lo
     setLocalServicesPermission(value, [...new Set(listServers().map((s) => s.id))]);
   }
   return readPermissions();
+}
+
+/**
+ * Every location grant, for Settings (KYB-721, lane G.7), each marked when it
+ * is on or inside a protected location, so the list can say that it reaches
+ * somewhere a broader grant does not.
+ */
+export function localGrantsResult(): LocalGrantView[] {
+  return readGrants().map((g) => ({ ...g, protected: grantIsProtected(g) }));
+}
+
+/**
+ * Revoke one location grant from Settings. Checked here, in main: the effect
+ * must be a path effect and the path a non-empty string, or nothing is read or
+ * written. Takes effect on the next request, which reads the file again.
+ */
+export function revokeLocalGrantResult(input: unknown): LocalGrantView[] {
+  const { action, path } = (input ?? {}) as { action?: unknown; path?: unknown };
+  if (!isPathAction(action)) throw new Error("Refused: not a path effect.");
+  if (typeof path !== "string" || path === "") throw new Error("Refused: a grant is named by its path.");
+  revokeGrant(action, path);
+  return localGrantsResult();
 }
 
 /** One stored env value for the edit form's eye; see `revealEnvValue`. */
@@ -336,6 +368,8 @@ export function registerIpc(): void {
     },
   );
   ipcMain.handle("studio:localPermissions", () => readPermissions());
+  ipcMain.handle("studio:localGrants", () => localGrantsResult());
+  ipcMain.handle("studio:revokeLocalGrant", (_e, input: unknown) => revokeLocalGrantResult(input));
 
   ipcMain.handle("studio:listSessions", (_e, agent?: string) => listSessions(agent));
   ipcMain.handle(

@@ -24,7 +24,7 @@ import {
 } from "@/lib/store";
 import type { ArtifactSummary } from "@shared/artifacts";
 import type { ThreadView } from "@shared/thread";
-import type { LocalAction, LocalPermission } from "@shared/ipc";
+import type { LocalAction, LocalGrantView, LocalPermission } from "@shared/ipc";
 import { Avatar, Icon, Toggle } from "./primitives";
 
 /**
@@ -1279,14 +1279,40 @@ function RoutineView(): ReactNode {
  * only this screen was missing, so a person who clicked "always" once could
  * never see that they had, let alone take it back. These are per-computer, not
  * per-agent: the permission is about what may happen HERE.
+ *
+ * The three effects that name a location are approved per location (KYB-721):
+ * their row is Ask or Never, and each location granted from a card is listed
+ * beneath it with its own Revoke. They promise no working folder, because
+ * there is none: the agent names the path.
  */
-const LOCAL_ACTIONS: { action: LocalAction; label: string; detail: string }[] = [
+const LOCAL_ACTIONS: { action: LocalAction; label: string; detail: string; perLocation?: boolean }[] = [
   { action: "run-command", label: "Run commands", detail: "Shell commands in the working folder." },
-  { action: "read-file", label: "Read files", detail: "Read a file from the working folder." },
-  { action: "write-file", label: "Write files", detail: "Create or change a file there." },
-  { action: "list-directory", label: "List folders", detail: "See what a folder contains." },
+  {
+    action: "read-file",
+    label: "Read files",
+    detail: "Read or search files. Always is given per location, from the card that names it.",
+    perLocation: true,
+  },
+  {
+    action: "write-file",
+    label: "Write files",
+    detail: "Create or change files. Always is given per location, from the card that names it.",
+    perLocation: true,
+  },
+  {
+    action: "list-directory",
+    label: "List folders",
+    detail: "See what a folder contains. Always is given per location, from the card that names it.",
+    perLocation: true,
+  },
   { action: "local-mcp", label: "Use local services", detail: "Call an MCP server running on this computer." },
 ];
+
+/** How Settings describes what one location grant covers (KYB-721). */
+export function grantScopeText(grant: Pick<LocalGrantView, "kind" | "protected">): string {
+  const scope = grant.kind === "dir" ? "This folder and everything inside it, except protected locations" : "This file only";
+  return grant.protected ? `${scope}. A protected location, granted by name.` : `${scope}.`;
+}
 
 /**
  * What the permissions card says when a save is refused. Not the error itself,
@@ -1294,6 +1320,21 @@ const LOCAL_ACTIONS: { action: LocalAction; label: string; detail: string }[] = 
  * to the log.
  */
 export const PERMISSION_SAVE_FAILED_MESSAGE = "Couldn’t save that setting. Please try again.";
+
+/**
+ * What the permissions card says when the approved locations cannot be read
+ * (KYB-721). Some may exist, so the card must not claim that everything asks
+ * first. The error itself goes to the log, as for a refused save.
+ */
+export const GRANTS_READ_FAILED_MESSAGE =
+  "Couldn’t read the approved files and folders, so some may not ask first. Reopen Settings to try again.";
+
+/**
+ * What a row set to Never says under its location grants (KYB-721). Never is
+ * checked before any grant, so the grants are kept but not used.
+ */
+export const NEVER_OVERRIDES_GRANTS_TEXT =
+  "Never is set for this, so these locations are not used until it is set back to Ask.";
 
 /**
  * What the local services row asks before Always overrides servers set to
@@ -1309,7 +1350,11 @@ export function localServicesConfirmText(atNever: number): string {
 /** Exported so a test can mount it and drive a refused save (KYB-621). */
 export function LocalPermissions(): ReactNode {
   const [perms, setPerms] = useState<Record<LocalAction, LocalPermission> | null>(null);
+  const [grants, setGrants] = useState<LocalGrantView[]>([]);
   const [saveError, setSaveError] = useState<string | null>(null);
+  // Whether the location grants could not be read, so the header must not
+  // claim that nothing is approved (KYB-721).
+  const [grantsUnread, setGrantsUnread] = useState(false);
   // How many servers are at Never while Always on the local services row
   // waits to be confirmed; null when nothing is waiting (KYB-710).
   const [confirmAlways, setConfirmAlways] = useState<number | null>(null);
@@ -1318,6 +1363,13 @@ export function LocalPermissions(): ReactNode {
   useEffect(() => {
     let live = true;
     void window.studio?.localPermissions().then((p) => live && setPerms(p));
+    void window.studio
+      ?.localGrants?.()
+      .then((g) => live && setGrants(g))
+      .catch((error: unknown) => {
+        console.error(`[permissions] could not read grants: ${error instanceof Error ? error.message : String(error)}`);
+        if (live) setGrantsUnread(true);
+      });
     return () => {
       live = false;
     };
@@ -1368,6 +1420,20 @@ export function LocalPermissions(): ReactNode {
     await set(action, value);
   };
 
+  /** Revoke one location grant (KYB-721). The next request for it draws a card. */
+  const revoke = async (grant: LocalGrantView): Promise<void> => {
+    try {
+      const next = await window.studio?.revokeLocalGrant({ action: grant.action, path: grant.path });
+      setSaveError(null);
+      if (next) setGrants(next);
+    } catch (error) {
+      console.error(
+        `[permissions] could not revoke ${grant.action}: ${error instanceof Error ? error.message : String(error)}`,
+      );
+      setSaveError(PERMISSION_SAVE_FAILED_MESSAGE);
+    }
+  };
+
   const confirmLocalServicesAlways = async (): Promise<void> => {
     setConfirmBusy(true);
     try {
@@ -1380,6 +1446,7 @@ export function LocalPermissions(): ReactNode {
 
   if (!perms) return null;
   const standing = LOCAL_ACTIONS.filter((a) => perms[a.action] !== "ask").length;
+  const locations = grants.length;
 
   return (
     <div className="card">
@@ -1387,11 +1454,20 @@ export function LocalPermissions(): ReactNode {
         <div style={{ flex: 1 }}>
           <div>What agents may do on this computer</div>
           <div className="muted">
-            {standing === 0
-              ? "Every one of these asks first. Answering “always” or “never” on a card is remembered here, except for local services, where each server keeps its own answer."
-              : `${standing} of these no longer ask. Set one back to “Ask” to be prompted again.`}
+            {standing === 0 && locations === 0 && grantsUnread
+              ? "Some files and folders may be approved."
+              : standing === 0 && locations === 0
+              ? "Every one of these asks first. Answering “always” or “never” on a card is remembered here, except for local services, where each server keeps its own answer. For files and folders, “always” approves only the location the card named."
+              : `${standing} of these no longer ask${
+                  locations ? `, and ${locations} ${locations === 1 ? "location is" : "locations are"} approved` : ""
+                }. Set a row back to “Ask”, or revoke a location, to be prompted again.`}
           </div>
-          {saveError ? <div className="muted" role="alert">{saveError}</div> : null}
+          {/* A successful save clears saveError; the grants are still unread, so that alert stays. */}
+          {saveError || grantsUnread ? (
+            <div className="muted" role="alert">
+              {saveError ?? GRANTS_READ_FAILED_MESSAGE}
+            </div>
+          ) : null}
         </div>
       </div>
       {LOCAL_ACTIONS.map((a) => (
@@ -1408,10 +1484,36 @@ export function LocalPermissions(): ReactNode {
               onChange={(e) => void choose(a.action, e.target.value as LocalPermission)}
             >
               <option value="ask">Ask</option>
-              <option value="always">Always</option>
+              {a.perLocation ? null : <option value="always">Always</option>}
               <option value="never">Never</option>
             </select>
           </div>
+          {a.perLocation
+            ? grants
+                .filter((g) => g.action === a.action)
+                .map((g) => (
+                  <div
+                    key={`${g.action}:${g.path}`}
+                    className="stack-row local-grant"
+                    data-grant-action={g.action}
+                    data-grant-path={g.path}
+                    style={{ marginTop: 6, paddingLeft: 12 }}
+                  >
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <div className="local-grant__path" style={{ overflowWrap: "anywhere" }}>{g.path}</div>
+                      <div className="muted">{grantScopeText(g)}</div>
+                    </div>
+                    <button className="btn" onClick={() => void revoke(g)}>
+                      Revoke
+                    </button>
+                  </div>
+                ))
+            : null}
+          {a.perLocation && perms[a.action] === "never" && grants.some((g) => g.action === a.action) ? (
+            <div className="muted local-grant__never" data-grant-action={a.action} style={{ marginTop: 6, paddingLeft: 12 }}>
+              {NEVER_OVERRIDES_GRANTS_TEXT}
+            </div>
+          ) : null}
           {a.action === "local-mcp" && confirmAlways !== null ? (
             <div className="card" style={{ marginTop: 10 }}>
               <div style={{ marginBottom: 10 }}>{localServicesConfirmText(confirmAlways)}</div>
